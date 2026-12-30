@@ -3,7 +3,7 @@
 /* === GỘP TỪNG Ô (giống hệt nhau trong core.js và Code.gs) === */
 const CELLS = {
   lists: ['name', 'color', 'order', 'deleted'],
-  tasks: ['title', 'listId', 'stage', 'due', 'time', 'priority', 'tags', 'subtasks', 'notes', 'repeat', 'deleted']
+  tasks: ['title', 'listId', 'stage', 'due', 'time', 'priority', 'tags', 'subtasks', 'notes', 'repeat', 'order', 'deleted']
 };
 const CELL_NAMES = { title: 'Tên việc', listId: 'Nhóm', due: 'Hạn', time: 'Giờ', priority: 'Ưu tiên', tags: 'Tag', subtasks: 'Việc con', notes: 'Ghi chú', repeat: 'Lặp lại' };
 const REPLACED = 'Bị thay';
@@ -20,7 +20,7 @@ function mergeCells(kind, a, b, p) {
     rec[f] = useB ? bv : av;
     if (f === 'stage') rec.completedAt = (useB ? b : a).completedAt || '';
     if (x || y) ts[f] = Math.max(x, y);
-    if (f !== 'deleted') newest = Math.max(newest, x, y);
+    if (f !== 'deleted' && f !== 'order') newest = Math.max(newest, x, y);
     if (kind === 'tasks' && CELL_NAMES[f] && p && p[f] && x !== y && p[f].indexOf(x) < 0 && av !== bv) {
       lost.push({ f: f, value: useB ? av : bv, by: rec[f], at: Math.min(x, y) });
     }
@@ -204,12 +204,28 @@ function buildIcs(tasks) {
     return r;
   }).join('\r\n') + '\r\n';
 }
+/**
+ * Vị trí của một việc trên trục phút. Chưa xếp thì theo hạn; đã xếp thì theo số trong ô order.
+ * Hai loại dùng chung một trục nên so sánh được với nhau.
+ */
+function sortKey(t) {
+  if (t.order !== '' && t.order != null && isFinite(t.order)) return Number(t.order);
+  if (!t.due) return 1e9;
+  const a = t.due.split('-').map(Number), h = t.time ? t.time.split(':').map(Number) : [23, 59];
+  return Date.UTC(a[0], a[1] - 1, a[2], h[0], h[1]) / 60000;
+}
+/** Vị trí cho việc mới: trên mọi việc đang mở. */
+function topOrder(tasks) {
+  let min = Infinity;
+  tasks.forEach(t => { if (!t.deleted && t.stage !== 'Xong') min = Math.min(min, sortKey(t)); });
+  return isFinite(min) ? Number((min - 1).toFixed(6)) : 0;
+}
 /* === HẾT CÂU NHẬP VÀ LỊCH === */
   const STAGES = ['Chưa làm', 'Đang làm', 'Chờ', 'Xong'];
   const FIELDS = {
     lists: ['id', 'name', 'color', 'order', 'updatedAt', 'deleted', 'ts'],
     tasks: ['id', 'listId', 'title', 'latest', 'stage', 'due', 'time', 'priority', 'tags', 'subtasks', 'notes', 'repeat',
-      'createdAt', 'completedAt', 'updatedAt', 'deleted', 'ts'],
+      'createdAt', 'completedAt', 'updatedAt', 'deleted', 'ts', 'order'],
     updates: ['id', 'taskId', 'at', 'stage', 'text', 'updatedAt', 'deleted']
   };
   const p2 = n => String(n).padStart(2, '0');
@@ -240,6 +256,31 @@ function buildIcs(tasks) {
   }
   /** Lặp hằng tháng nhớ ngày gốc, để việc ngày 31 không bị trôi thành ngày 28. */
   const anchorRepeat = (kind, due, today) => kind === 'monthly' ? 'monthly:' + Number((due || today).slice(8)) : kind;
+
+  function byOrder(a, b) {
+    const d = sortKey(a) - sortKey(b);
+    return d || (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  }
+  /** seq: các việc theo thứ tự mới, m: việc vừa thả. Trả về [[vị trí, order]], sửa càng ít việc càng tốt. */
+  function reorder(seq, m) {
+    const k = seq.map(sortKey), n = seq.length, round = x => Number(x.toFixed(6));
+    const ok = out => { const v = k.slice(); out.forEach(([i, x]) => { v[i] = x; }); return v.every((x, i) => !i || v[i - 1] < x || (!out.some(o => o[0] === i || o[0] === i - 1) && v[i - 1] === x)); };
+    const pack = out => out.map(([i, x]) => [i, String(x)]);
+    if (m < n - 1) {
+      const one = [[m, round(m ? (k[m - 1] + k[m + 1]) / 2 : k[1] - 1)]];
+      if (ok(one)) return pack(one);
+    }
+    if (m > 0) { // trùng vị trí hoặc thả cuối: dồn cả cụm trùng nhau lên ngay trước mốc đó, việc mới sẽ nằm sau
+      const v = k[m - 1]; let a = m - 1, b = m;
+      while (a > 0 && k[a - 1] === v) a--;
+      while (b < n - 1 && k[b + 1] === v) b++;
+      const c = b - a + 1, lo = a ? k[a - 1] : v - 1, e = Math.min(0.001, (v - lo) / (c + 1)), run = [];
+      for (let i = a; i <= b; i++) run.push([i, round(v - (b - i + 1) * e)]);
+      if (ok(run)) return pack(run);
+    }
+    const end = Math.max(...k);
+    return pack(seq.map((t, i) => [i, round(end - (n - i))]));
+  }
 
   const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
   const parseSubs = s => String(s || '').split('\n').filter(x => x.trim())
@@ -291,5 +332,5 @@ function buildIcs(tasks) {
     Object.keys(local._p || {}).forEach(f => { if (local._p[f].includes(ts[f])) p[f] = local._p[f]; });
     return { rec: { ...m.rec, _d: 1, _p: p }, lost: m.lost };
   }
-  g.Core = { parseQuick, buildIcs, CELLS, REPLACED, mergeCells, replacedNote, latestText, edit, receive, STAGES, FIELDS, ymd, parse, addDays, nextDue, anchorRepeat, norm, parseSubs, fmtSubs, splitTags, clean, restoreChoice, stamp };
+  g.Core = { sortKey, topOrder, byOrder, reorder, parseQuick, buildIcs, CELLS, REPLACED, mergeCells, replacedNote, latestText, edit, receive, STAGES, FIELDS, ymd, parse, addDays, nextDue, anchorRepeat, norm, parseSubs, fmtSubs, splitTags, clean, restoreChoice, stamp };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

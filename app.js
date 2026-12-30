@@ -24,7 +24,7 @@ const ICON = {
   all: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>', board: '<path d="M4 4h4v16H4zM10 4h4v10h-4zM16 4h4v13h-4z"/>',
   done: '<path d="M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M8.5 12l2.5 2.5 4.5-5"/>', menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   tick: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>', plus: '<path d="M12 5v14M5 12h14"/>',
-  more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>', gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9M13 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/>'
+  fold: '<path d="M6 9l6 6 6-6"/>', grip: '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3"/>', more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>', gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9M13 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/>'
 };
 const ic = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 const DOW = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
@@ -93,7 +93,7 @@ async function save(...recs) {
 /* ---------- Thao tác ---------- */
 function addTask(title, listId, due, time) {
   const now = new Date().toISOString();
-  return save(edited('tasks', { id: uid() }, { title, listId, due, time: time || '', stage: 'Chưa làm', createdAt: now }));
+  return save(edited('tasks', { id: uid() }, { title, listId, due, time: time || '', stage: 'Chưa làm', order: String(C.topOrder(live('tasks'))), createdAt: now }));
 }
 /** Câu nhập + ô ngày trên form -> việc sẽ tạo. Câu chỉ có giờ thì dùng ngày đang chọn nếu là ngày sau. */
 function quick(f) {
@@ -114,7 +114,7 @@ function progress(t, text, stage) {
       const due = C.nextDue(t.due, t.repeat, today());
       const id = t.id.split('~')[0] + '~' + due, old = DATA.tasks.get(id);
       if (due && (!old || old.deleted)) out.push(edited('tasks', { ...(old || {}), id }, {
-        ...t, id, due, stage: 'Chưa làm', latest: '', completedAt: '', deleted: '', createdAt: now,
+        ...t, id, due, stage: 'Chưa làm', latest: '', completedAt: '', deleted: '', order: '', createdAt: now,
         subtasks: C.fmtSubs(C.parseSubs(t.subtasks).map(s => ({ ...s, done: false }))) }));
     }
   } else if (stage !== 'Xong') {
@@ -213,7 +213,7 @@ function visible() {
   const t0 = today(), tasks = live('tasks');
   return { t0, tasks, open: tasks.filter(t => !isDone(t)) };
 }
-const byDue = (a, b) => (a.due || '9') + (a.time || '99') < (b.due || '9') + (b.time || '99') ? -1 : (a.due || '9') + (a.time || '99') > (b.due || '9') + (b.time || '99') ? 1 : a.createdAt < b.createdAt ? 1 : -1;
+const byDue = C.byOrder;
 
 function drawSide() {
   const { t0, open } = visible();
@@ -249,14 +249,24 @@ function timeline(t, where) {
       ${u.text && u.stage !== C.REPLACED ? `<button data-act="editUpd" data-id="${esc(u.id)}" data-w="${where}">Sửa</button>` : ''}<button data-act="delUpd" data-id="${esc(u.id)}">Xoá</button></small></li>`).join('')}
     <li>${esc(t.title)}<small><span>Tạo việc ${esc(when(t.createdAt))}</span></small></li></ol>`;
 }
+const grip = t => `<button class="grip" data-id="${esc(t.id)}" title="Kéo để xếp thứ tự" aria-label="Xếp thứ tự: ${esc(t.title)}. Dùng phím mũi tên lên, xuống">${ic('grip')}</button>`;
 function row(t, hideGroup) {
   const h = historyOf(t.id), open = ui.open === t.id, latest = latestOf(t), n = h.filter(u => u.stage !== C.REPLACED).length;
-  return `<div class="task${isDone(t) ? ' done' : ''}"><button class="chk" data-act="toggle" data-id="${esc(t.id)}" aria-label="${isDone(t) ? 'Mở lại' : 'Đánh dấu xong'}: ${esc(t.title)}">${ic('tick')}</button>
+  return `<div class="task${isDone(t) ? ' done' : ''}" data-id="${esc(t.id)}"${ui.q || isDone(t) ? '' : ' data-drag'}><button class="chk" data-act="toggle" data-id="${esc(t.id)}" aria-label="${isDone(t) ? 'Mở lại' : 'Đánh dấu xong'}: ${esc(t.title)}">${ic('tick')}</button>
     <div><button class="ttl" data-act="detail" data-id="${esc(t.id)}">${esc(t.title)}</button>
     ${isDone(t) && !h.length && !open ? '' : `<button class="now${latest ? '' : ' none'}" data-act="hist" data-id="${esc(t.id)}" aria-expanded="${open}">${latest ? `<b>${esc(latest)}</b><i>${n} lần cập nhật</i>` : n ? `${n} lần đổi trạng thái` : 'Cập nhật trạng thái'}</button>`}
-    ${metaLine(t, hideGroup)}</div>${open ? `<div class="hist">${timeline(t, 'row')}</div>` : ''}</div>`;
+    ${metaLine(t, hideGroup)}</div>${ui.q || isDone(t) ? '' : grip(t)}${open ? `<div class="hist">${timeline(t, 'row')}</div>` : ''}</div>`;
 }
-const block = (title, rows, cls, hideGroup, extra) => rows.length ? `<h3 class="${cls || ''}">${extra || ''}${esc(title)} <small>${rows.length}</small></h3><div class="list">${rows.map(t => row(t, hideGroup)).join('')}</div>` : '';
+/* Mục nào đang thu gọn: nhớ riêng trên từng máy, không đồng bộ. */
+let folded = new Set();
+try { folded = new Set(JSON.parse(localStorage.getItem('folded') || '[]')); } catch (e) { /* không đọc được thì coi như mở hết */ }
+function block(title, rows, cls, hideGroup, extra) {
+  if (!rows.length) return '';
+  const inner = `${extra || ''}${esc(title)} <small>${rows.length}</small>`, can = !ui.q && ['today', 'next', 'all'].includes(ui.view);
+  const key = ui.view + '|' + title, shut = can && folded.has(key);
+  return `<h3 class="${cls || ''}">${can ? `<button class="fold" data-act="fold" data-k="${esc(key)}" aria-expanded="${!shut}">${ic('fold')}${inner}</button>` : inner}</h3>` +
+    (shut ? '' : `<div class="list">${rows.map(t => row(t, hideGroup)).join('')}</div>`);
+}
 const none = s => `<div class="list empty">${s}</div>`;
 
 function filters() {
@@ -283,7 +293,7 @@ function results() {
   if (v === 'next') {
     const days = {};
     open.filter(t => t.due > t0).sort(byDue).forEach(t => (days[t.due] = days[t.due] || []).push(t));
-    return Object.keys(days).map(d => block(dayName(d), days[d])).join('') || none('Chưa có việc nào được hẹn sau hôm nay.');
+    return Object.keys(days).sort().map(d => block(dayName(d), days[d])).join('') || none('Chưa có việc nào được hẹn sau hôm nay.');
   }
   if (v === 'done') {
     const d = tasks.filter(t => isDone(t) && pass(t)).sort((a, b) => a.completedAt < b.completedAt ? 1 : -1);
@@ -294,7 +304,7 @@ function results() {
     return '<div class="board">' + C.STAGES.map(s => {
       const ts = tasks.filter(t => t.stage === s && pass(t) && (s !== 'Xong' || (t.completedAt && C.ymd(new Date(t.completedAt)) >= since))).sort(byDue);
       return `<section class="col" data-stage="${s}"><h3>${s} <small>${s === 'Xong' ? ts.length + ' trong 7 ngày' : ts.length}</small></h3>` + ts.map(t =>
-        `<div class="kard" draggable="true" data-id="${esc(t.id)}"><button class="ttl" data-act="detail" data-id="${esc(t.id)}">${esc(t.title)}</button>${latestOf(t) ? `<p>${esc(latestOf(t))}</p>` : ''}${metaLine(t, false, true)}<select data-stagesel="${esc(t.id)}" aria-label="Trạng thái của ${esc(t.title)}">${stageOpts(t.stage)}</select></div>`).join('') + '</section>';
+        `<div class="kard" data-id="${esc(t.id)}"${ui.q ? '' : ' data-drag'}>${ui.q ? '' : grip(t)}<button class="ttl" data-act="detail" data-id="${esc(t.id)}">${esc(t.title)}</button>${latestOf(t) ? `<p>${esc(latestOf(t))}</p>` : ''}${metaLine(t, false, true)}<select data-stagesel="${esc(t.id)}" aria-label="Trạng thái của ${esc(t.title)}">${stageOpts(t.stage)}</select></div>`).join('') + '</section>';
     }).join('') + '</div>';
   }
   if (v.startsWith('list:')) {
@@ -331,6 +341,7 @@ function hint() {
 /** Có dữ liệu mới từ máy khác nhưng đang gõ dở: đợi gõ xong mới vẽ lại. */
 function softRender() {
   const a = document.activeElement;
+  if (drag) { pendingRender = true; return; }
   if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { pendingRender = true; return; }
   render();
   if (ui.detail && $('#detail').open) drawDetail();
@@ -417,6 +428,11 @@ const ACT = {
   view(d) { ui.view = d.v; ui.q = ''; ui.open = null; ui.editUpd = null; ui.doneMax = 100; ui.f = { list: '', stage: '', tag: '', prio: '' }; document.body.classList.remove('side'); render(); $('#main').scrollTop = 0; },
   listDone(d) { ACT.view({ v: 'done' }); ui.f.list = d.id; render(); },
   openSide() { document.body.classList.add('side'); }, closeSide() { document.body.classList.remove('side'); },
+  fold(d) {
+    if (!folded.delete(d.k)) folded.add(d.k);
+    try { localStorage.setItem('folded', JSON.stringify([...folded])); } catch (e) { /* chỉ mất phần ghi nhớ */ }
+    render(); const b = document.querySelector(`.fold[data-k="${CSS.escape(d.k)}"]`); if (b) b.focus({ preventScroll: true });
+  },
   toggle(d) { const t = DATA.tasks.get(d.id); setStage(t, isDone(t) ? 'Chưa làm' : 'Xong'); },
   detail(d) { openDetail(d.id); },
   hist(d) { ui.open = ui.open === d.id ? null : d.id; ui.editUpd = null; render(); const i = $('.hist input'); if (i && matchMedia('(hover:hover)').matches) i.focus({ preventScroll: true }); },
@@ -517,11 +533,71 @@ document.addEventListener('change', async e => {
     catch (err) { settings(err instanceof SyntaxError ? 'Không đọc được file này.' : err.message); }
   }
 });
+/* ---------- Kéo thả xếp thứ tự ---------- */
+/* Chuột kéo được từ bất kỳ chỗ nào trên việc; ngón tay thì kéo ở tay nắm, để vẫn cuộn trang được. */
 let drag = null;
-document.addEventListener('dragstart', e => { const k = e.target.closest && e.target.closest('.kard'); if (k) { drag = k.dataset.id; e.dataTransfer.setData('text/plain', drag); } });
-document.addEventListener('dragover', e => { const c = drag && e.target.closest('.col'); document.querySelectorAll('.col.over').forEach(x => x !== c && x.classList.remove('over')); if (c) { e.preventDefault(); c.classList.add('over'); } });
-document.addEventListener('drop', e => { const c = drag && e.target.closest('.col'); if (c) { e.preventDefault(); setStage(DATA.tasks.get(drag), c.dataset.stage); } });
-document.addEventListener('dragend', () => { drag = null; document.querySelectorAll('.col.over').forEach(x => x.classList.remove('over')); });
+const siblings = box => [...box.children].filter(x => x.matches('[data-drag]'));
+/** Ghi thứ tự đang thấy trong box, việc id là việc vừa chuyển chỗ. */
+function saveOrder(box, id) {
+  const seq = siblings(box).map(x => DATA.tasks.get(x.dataset.id)), m = seq.findIndex(t => t.id === id);
+  if (seq.length < 2 || m < 0) return render();
+  save(...C.reorder(seq, m).map(([i, order]) => edited('tasks', seq[i], { order })));
+}
+function dragMove() {
+  const { el, y, x } = drag, main = $('#main'), r = main.getBoundingClientRect();
+  if (y < r.top + 60) main.scrollTop -= 10; else if (y > r.bottom - 60) main.scrollTop += 10;
+  const board = el.closest('.board');
+  let box = el.parentNode;
+  if (board) {
+    const b = board.getBoundingClientRect();
+    if (x < b.left + 30) board.scrollLeft -= 12; else if (x > b.right - 30) board.scrollLeft += 12;
+    box = [...board.children].find(c => { const q = c.getBoundingClientRect(); return x >= q.left && x <= q.right; }) || box;
+    [...board.children].forEach(c => c.classList.toggle('over', c === box && box !== drag.box));
+  }
+  const next = siblings(box).filter(z => z !== el).find(z => { const q = z.getBoundingClientRect(); return y < q.top + q.height / 2; });
+  if (el.parentNode !== box || (next ? el.nextElementSibling !== next : siblings(box).pop() !== el)) box.insertBefore(el, next || null);
+  drag.raf = requestAnimationFrame(dragMove);
+}
+function dragEnd(keep) {
+  if (!drag) return;
+  const { el, box, seq, on, raf } = drag, id = el.dataset.id, now = el.parentNode;
+  cancelAnimationFrame(raf); drag = null; document.body.classList.remove('dragging');
+  if (!on) return;
+  addEventListener('click', stopClick, { capture: true, once: true }); setTimeout(() => removeEventListener('click', stopClick, true), 0);
+  const changed = now !== box || siblings(now).map(x => x.dataset.id).join() !== seq;
+  if (!keep || !changed) return render();
+  if (now !== box) {
+    const order = siblings(now).map(x => x.dataset.id), t = DATA.tasks.get(id);
+    setStage(t, now.dataset.stage); // vẽ lại bảng, nên xếp lại theo thứ tự đã nhớ
+    const seq2 = order.map(k => DATA.tasks.get(k)), m = order.indexOf(id);
+    if (seq2.length > 1) save(...C.reorder(seq2, m).map(([i, o]) => edited('tasks', seq2[i], { order: o })));
+  } else saveOrder(now, id);
+}
+const stopClick = e => { e.preventDefault(); e.stopPropagation(); };
+document.addEventListener('pointerdown', e => {
+  const el = e.target.closest('[data-drag]'), hold = e.target.closest('.grip');
+  if (!el || drag || e.button || !(hold || (e.pointerType === 'mouse' && !e.target.closest('input,select,textarea,.hist')))) return;
+  drag = { el, box: el.parentNode, seq: siblings(el.parentNode).map(x => x.dataset.id).join(), id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false };
+});
+document.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.on || Math.hypot(drag.x - drag.x0, drag.y - drag.y0) < 6) return;
+  drag.on = true; drag.el.classList.add('lift'); document.body.classList.add('dragging'); getSelection().removeAllRanges(); dragMove();
+});
+document.addEventListener('pointerup', e => { if (drag && e.pointerId === drag.id) dragEnd(true); });
+document.addEventListener('pointercancel', e => { if (drag && e.pointerId === drag.id) dragEnd(false); });
+document.addEventListener('dragstart', e => { if (e.target.closest && e.target.closest('[data-drag]')) e.preventDefault(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && drag) { dragEnd(false); return; }
+  const g = e.target.closest && e.target.closest('.grip'), step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+  if (!g || !step) return;
+  e.preventDefault();
+  const el = g.closest('[data-drag]'), box = el.parentNode, all = siblings(box), to = all[all.indexOf(el) + step];
+  if (!to) return;
+  box.insertBefore(el, step < 0 ? to : to.nextSibling); saveOrder(box, el.dataset.id);
+  const again = document.querySelector(`.grip[data-id="${CSS.escape(el.dataset.id)}"]`); if (again) again.focus();
+});
 
 /* ---------- Khởi động ---------- */
 chan.onmessage = async () => { await loadAll(); softRender(); };
