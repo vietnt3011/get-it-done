@@ -444,7 +444,7 @@ const ACT = {
     toast('Đã xoá mốc cập nhật', 'Hoàn tác', () => { undo(); if (ui.detail) drawDetail(); });
   },
   delTask(d) { const r = [edited('tasks', DATA.tasks.get(d.id), { deleted: '1' })], undo = undoer(r); save(...r); $('#detail').close(); toast('Đã xoá việc', 'Hoàn tác', undo); },
-  close(d, el) { el.closest('dialog').close(); },
+  close(d, el) { if (el.closest('#detail')) leaveDetail(); else el.closest('dialog').close(); },
   newList() { listModal(); }, editList(d) { listModal(DATA.lists.get(d.id)); },
   settings() { ACT.closeSide(); settings(); }, async syncNow() { await sync(); settings(); },
   async copyCode() { const code = btoa(JSON.stringify([meta.url, meta.key])); try { await navigator.clipboard.writeText(code); toast('Đã chép mã'); } catch (e) { prompt('Chép mã này:', code); } $('#modal').close(); },
@@ -460,6 +460,43 @@ const ACT = {
   },
   pick() { $('#file').click(); }, moreDone() { ui.doneMax += 200; render(); }
 };
+/* ---------- Bấm ra ngoài khung sửa: lưu phần đang gõ rồi đóng ---------- */
+/** So với giá trị lúc mở khung, để không ghi đè trạng thái vừa nhận từ máy khác khi người dùng chưa đổi gì. */
+function touchedForm(f) {
+  const { text, stage } = f.elements, was = [...stage.options].find(o => o.defaultSelected);
+  return (!!text.value.trim() && text.value.trim() !== text.defaultValue.trim()) || (!!was && stage.value !== was.value);
+}
+function commitForm(f) { if (f && touchedForm(f)) f.requestSubmit(); }
+function leaveDetail() {
+  const dlg = $('#detail'), a = document.activeElement;
+  if (a && dlg.contains(a)) a.blur(); // ô đang gõ dở được lưu khi mất focus
+  commitForm(dlg.querySelector('.comp'));
+  if (dlg.open) dlg.close();
+}
+function leaveModal() {
+  const dlg = $('#modal'), con = dlg.querySelector('[data-form=connect]'), l = dlg.querySelector('[data-form=list]');
+  if (con && (con.elements.url.value || con.elements.key.value)) return; // đang dán mã kết nối: không làm mất
+  if (l && l.elements.name.value.trim() && [l.elements.name, l.elements.color].some(i => i.value !== i.defaultValue)) l.requestSubmit();
+  if (dlg.open) dlg.close();
+}
+let downOut = null;
+const outside = (dlg, e) => { const q = dlg.getBoundingClientRect(); return e.target === dlg && (e.clientX < q.left || e.clientX > q.right || e.clientY < q.top || e.clientY > q.bottom); };
+document.addEventListener('pointerdown', e => { downOut = e.target.matches && e.target.matches('dialog') && outside(e.target, e) ? e.target : null; }, true);
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (t.matches('dialog')) { // cả lúc nhấn lẫn lúc nhả đều ở ngoài, để bôi đen chữ kéo quá tay không bị đóng
+    if (downOut === t && outside(t, e)) (t.id === 'detail' ? leaveDetail : leaveModal)();
+    return;
+  }
+  if (!ui.open || t.closest('.hist,dialog,#toast')) return;
+  const f = $('.hist .comp'), own = t.closest('[data-act=hist]');
+  if (own && own.dataset.id === ui.open) { commitForm(f); return; } // nút này tự thu gọn
+  const a = document.activeElement, back = a && (a.id === 'q' ? '#q' : a.closest('.add') && a.name ? `.add [name=${a.name}]` : '');
+  ui.open = null;
+  commitForm(f); ui.editUpd = null; render();
+  const el = back && $(back); if (el) el.focus({ preventScroll: true });
+}, true);
+
 document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el) ACT[el.dataset.act](el.dataset, el); });
 document.addEventListener('submit', async e => {
   const f = e.target, kind = f.dataset.form; if (!kind) return;

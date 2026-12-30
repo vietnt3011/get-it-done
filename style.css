@@ -80,3 +80,4 @@ input,select,textarea{font-size:16px!important}
 .add{flex-wrap:wrap}.add input[type=text]{flex:1 1 100%}.add select,.add input[type=date]{flex:1 1 90px}
 .board{grid-template-columns:repeat(4,78vw)}#toast{bottom:84px;width:max-content}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(hover:none){#main{cursor:pointer;-webkit-tap-highlight-color:transparent}}
