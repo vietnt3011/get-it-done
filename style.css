@@ -23,7 +23,7 @@ h1{font-size:28px;line-height:1.2;margin:0;letter-spacing:-.02em;text-wrap:balan
 header p{margin:0;color:var(--soft)}
 #q{margin-left:auto;width:210px}
 .in,#main input[type=text],#main input[type=search],#main input[type=date],#main select,dialog input:not([type=checkbox]):not([type=color]),dialog select,dialog textarea{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:8px 10px;min-width:0}
-.add{display:flex;gap:8px;margin-bottom:20px}.add input[type=text]{flex:1}
+.add{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}.hint{flex:1 1 100%;margin:0;color:var(--accent);font-size:14px;overflow-wrap:anywhere}.hint:empty{display:none}a.btn2{color:inherit;text-decoration:none}.add input[type=text]{flex:1}
 .btn{background:var(--accent);color:var(--on);border-radius:8px;padding:8px 14px;font-weight:600;white-space:nowrap}
 .btn2{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:8px 14px;white-space:nowrap}.btn2:hover{background:var(--hover)}
 .danger{color:var(--late)}

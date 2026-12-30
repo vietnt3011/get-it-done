@@ -91,10 +91,17 @@ async function save(...recs) {
 }
 
 /* ---------- Thao tác ---------- */
-function addTask(title, listId, due) {
+function addTask(title, listId, due, time) {
   const now = new Date().toISOString();
-  return save(edited('tasks', { id: uid() }, { title, listId, due, stage: 'Chưa làm', createdAt: now }));
+  return save(edited('tasks', { id: uid() }, { title, listId, due, time: time || '', stage: 'Chưa làm', createdAt: now }));
 }
+/** Câu nhập + ô ngày trên form -> việc sẽ tạo. Câu chỉ có giờ thì dùng ngày đang chọn nếu là ngày sau. */
+function quick(f) {
+  const q = C.parseQuick(f.elements.title.value, new Date()), due = f.elements.due.value;
+  if (!q.due) return { ...q, due, found: false };
+  return { ...q, due: !q.dated && due > today() ? due : q.due, found: true };
+}
+const dueText = t => dayName(t.due) + (t.time ? ' ' + t.time : '');
 /** Thêm một mốc vào lịch sử của việc; đổi trạng thái luôn nếu khác. */
 function progress(t, text, stage) {
   text = text.trim();
@@ -172,7 +179,7 @@ async function sync() {
         const got = new Set(out.map(([k, r]) => k + r.id));
         KINDS.forEach(k => DATA[k].forEach(r => { if (!got.has(k + r.id)) out.push([k, { ...r, _d: 1, _p: undefined }]); }));
       }
-      meta = { ...meta, since: data.rev, epoch: data.epoch, syncedAt: new Date().toISOString() };
+      meta = { ...meta, since: data.rev, epoch: data.epoch, cal: data.cal || '', syncedAt: new Date().toISOString() };
       const pulled = KINDS.some(k => (data[k] || []).length);
       await persist(out);
       net.err = '';
@@ -311,9 +318,15 @@ function render() {
   ui.addView = v;
   main.innerHTML = `<div class="wrap${v === 'board' ? ' wide' : ''}"><header><h1>${esc(name)}</h1>${v === 'today' ? `<p>${DOW[d.getDay()]}, ${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}</p>` : ''}
     <input type="search" id="q" placeholder="Tìm trong mọi việc" aria-label="Tìm việc" value="${esc(ui.q)}"></header>` +
-    (v !== 'done' && !ui.q ? `<form class="add" data-form="add"><input type="text" name="title" autocomplete="off" placeholder="Thêm việc" aria-label="Tên việc mới" value="${esc(ui.draft)}"><select name="listId" aria-label="Nhóm">${listOpts(listId)}</select><input type="date" name="due" aria-label="Hạn" value="${due}"><button class="btn">Thêm</button></form>` : '') +
+    (v !== 'done' && !ui.q ? `<form class="add" data-form="add"><input type="text" name="title" autocomplete="off" placeholder="Thêm việc, VD: làm báo cáo mai 15h" aria-label="Tên việc mới" value="${esc(ui.draft)}"><select name="listId" aria-label="Nhóm">${listOpts(listId)}</select><input type="date" name="due" aria-label="Hạn" value="${due}"><button class="btn">Thêm</button><p class="hint" aria-live="polite"></p></form>` : '') +
     (ui.q || ['all', 'board', 'done'].includes(v) ? filters() : '') + `<div id="res">${results()}</div></div>`;
   main.scrollTop = top;
+  hint();
+}
+function hint() {
+  const f = $('.add'); if (!f) return;
+  const q = quick(f);
+  f.querySelector('.hint').textContent = q.found ? `${q.title} · ${dueText(q)}` : '';
 }
 /** Có dữ liệu mới từ máy khác nhưng đang gõ dở: đợi gõ xong mới vẽ lại. */
 function softRender() {
@@ -339,9 +352,16 @@ function drawDetail() {
     <label>Tag<input type="text" data-f="tags" placeholder="seo, map" value="${esc(C.splitTags(t.tags).join(', '))}"></label>
     <label class="full">Ghi chú<textarea data-f="notes" rows="4">${esc(t.notes)}</textarea></label></div>
     <h4>Việc con</h4><div id="subs">${subs.concat({ done: false, text: '' }).map((s, i) => `<div class="sub"><input type="checkbox" data-sub ${s.done ? 'checked' : ''} aria-label="Xong việc con ${i + 1}"><input type="text" data-sub value="${esc(s.text)}" placeholder="${i === subs.length ? 'Thêm việc con' : ''}" aria-label="Việc con ${i + 1}"></div>`).join('')}</div>
-    <div class="row"><button class="btn2 danger" data-act="delTask" data-id="${esc(t.id)}">Xoá việc</button></div>`;
+    <div class="row">${t.due && !isDone(t) ? `<a class="btn2" target="_blank" rel="noopener" href="${esc(googleLink(t))}">Thêm vào Google Calendar</a><button class="btn2" data-act="icsOne" data-id="${esc(t.id)}">Thêm vào Lịch Apple</button>` : ''}<button class="btn2 danger" data-act="delTask" data-id="${esc(t.id)}">Xoá việc</button></div>`;
   dlg.scrollTop = top;
 }
+const calTask = t => ({ ...t, group: listOf(t).name, latest: latestOf(t) });
+function googleLink(t) {
+  const day = s => s.replace(/-/g, ''), z = d => d.toISOString().replace(/[-:]|\.\d{3}/g, ''), at = new Date(`${t.due}T${t.time || '00:00'}`);
+  const dates = t.time ? z(at) + '/' + z(new Date(at.getTime() + 15 * 60000)) : day(t.due) + '/' + day(C.addDays(t.due, 1));
+  return 'https://calendar.google.com/calendar/render?' + new URLSearchParams({ action: 'TEMPLATE', text: t.title, dates, details: 'Nhóm: ' + listOf(t).name });
+}
+const feedUrl = () => meta.url && meta.cal ? meta.url + '?cal=' + meta.cal : '';
 function openDetail(id) { ui.detail = id; ui.editUpd = null; drawDetail(); if (!$('#detail').open) $('#detail').showModal(); }
 $('#detail').addEventListener('close', () => { ui.detail = null; ui.editUpd = null; render(); });
 
@@ -360,6 +380,8 @@ function settings(msg) {
     `<form data-form="connect"><h4>Kết nối Google Sheet</h4><label>Địa chỉ web app, hoặc mã chép từ thiết bị khác<input type="text" name="url" required autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec"></label>
     <div class="fg"><label class="full">Mã khoá (bỏ trống nếu dán mã từ thiết bị khác)<input type="text" name="key" autocomplete="off"></label></div><button class="btn">Kết nối</button></form>`) +
     (msg ? `<p class="err">${esc(msg)}</p>` : '') +
+    (feedUrl() ? `<h4>Lịch</h4><p class="note">Việc có hạn tự hiện trong lịch: việc có giờ báo trước 10 phút, việc cả ngày báo lúc 8:00. Ai có địa chỉ này đọc được các việc có hạn của bạn.</p>
+    <div class="row"><a class="btn2" href="${esc(feedUrl().replace('https:', 'webcal:'))}">Đăng ký trên Lịch Apple</a><button class="btn2" data-act="copyFeed">Chép địa chỉ cho Google Calendar</button></div>` : '') +
     `<h4>File dữ liệu</h4><p class="note">Nạp file sẽ thêm việc còn thiếu và cứu việc đã xoá. Việc đang có chỉ bị thay khi bản trong file mới hơn.</p>
     <div class="row"><button class="btn2" data-act="export">Tải file backup</button><button class="btn2" data-act="csv">Tải CSV</button><button class="btn2" data-act="pick">Nạp từ file</button></div>
     <input type="file" id="file" accept=".json,application/json" hidden>`);
@@ -410,6 +432,8 @@ const ACT = {
   newList() { listModal(); }, editList(d) { listModal(DATA.lists.get(d.id)); },
   settings() { ACT.closeSide(); settings(); }, async syncNow() { await sync(); settings(); },
   async copyCode() { const code = btoa(JSON.stringify([meta.url, meta.key])); try { await navigator.clipboard.writeText(code); toast('Đã chép mã'); } catch (e) { prompt('Chép mã này:', code); } $('#modal').close(); },
+  async copyFeed() { try { await navigator.clipboard.writeText(feedUrl()); toast('Đã chép. Trong Google Calendar: Lịch khác > Từ URL'); $('#modal').close(); } catch (e) { prompt('Chép địa chỉ này:', feedUrl()); } },
+  icsOne(d) { download('viec.ics', C.buildIcs([calTask(DATA.tasks.get(d.id))]), 'text/calendar'); },
   async disconnect() { if (!confirm('Ngắt kết nối? Dữ liệu vẫn còn trên máy này và trong Sheet.')) return; meta = { url: '', key: '', since: 0, epoch: '', syncedAt: '' }; net.err = ''; await persist([]); settings(); drawSide(); },
   export() { const o = { app: 'cong-viec', exportedAt: new Date().toISOString() }; KINDS.forEach(k => { o[k] = [...DATA[k].values()].map(r => C.clean(k, r)); }); download(`cong-viec ${today()}.json`, JSON.stringify(o), 'application/json'); },
   csv() {
@@ -425,10 +449,16 @@ document.addEventListener('submit', async e => {
   const f = e.target, kind = f.dataset.form; if (!kind) return;
   e.preventDefault();
   if (kind === 'add') {
-    const title = f.elements.title.value.trim(); if (!title) return;
+    const whole = f.elements.title.value.trim(); if (!whole) return;
+    const { title, due, time, found } = quick(f), formDue = f.elements.due.value;
     ui.draft = ''; f.elements.title.value = '';
-    if (!lists().length) { const l = edited('lists', { id: uid() }, { name: 'Công việc', color: '#0b6e5b', order: '1' }); persist([l]); await addTask(title, l[1].id, f.elements.due.value); }
-    else addTask(title, f.elements.listId.value, f.elements.due.value);
+    if (!lists().length) { const l = edited('lists', { id: uid() }, { name: 'Công việc', color: '#0b6e5b', order: '1' }); persist([l]); await addTask(title, l[1].id, due, time); }
+    else {
+      const before = new Set(DATA.tasks.keys());
+      addTask(title, f.elements.listId.value, due, time);
+      const id = [...DATA.tasks.keys()].find(k => !before.has(k));
+      if (found) toast(`${title} · ${dueText({ due, time })}`, 'Giữ nguyên câu', () => save(edited('tasks', DATA.tasks.get(id), { title: whole, due: formDue, time: '' })));
+    }
     const i = $('.add input'); if (i) i.focus();
   } else if (kind === 'progress') {
     const t = DATA.tasks.get(f.dataset.id), text = f.elements.text.value, stage = f.elements.stage.value, inDetail = !!f.closest('#detail');
@@ -460,11 +490,12 @@ document.addEventListener('input', e => {
   if (e.target.id === 'q') {
     const had = !!ui.q; ui.q = e.target.value;
     if (had !== !!ui.q) { const p = e.target.selectionStart; render(); const q = $('#q'); q.focus(); q.setSelectionRange(p, p); } else $('#res').innerHTML = results();
-  } else if (e.target.closest('.add') && e.target.name === 'title') ui.draft = e.target.value;
+  } else if (e.target.closest('.add') && e.target.name === 'title') { ui.draft = e.target.value; hint(); }
 });
 document.addEventListener('change', async e => {
   const el = e.target, d = el.dataset;
   if (d.filter) { ui.f[d.filter] = el.value; render(); }
+  else if (el.closest('.add')) hint();
   else if (d.stagesel) setStage(DATA.tasks.get(d.stagesel), el.value);
   else if (d.f) {
     const t = DATA.tasks.get(ui.detail); if (!t) return;
@@ -475,7 +506,7 @@ document.addEventListener('change', async e => {
     if (d.f === 'due') { if (t.repeat.startsWith('monthly') && v) patch.repeat = C.anchorRepeat('monthly', v, today()); if (!v) patch.time = ''; }
     if (d.f === 'time' && v && !t.due) patch.due = today();
     patch[d.f] = v; save(edited('tasks', t, patch));
-    if (['due', 'time'].includes(d.f)) { const n = DATA.tasks.get(t.id); $('[data-f=due]').value = n.due; $('[data-f=time]').value = n.time; }
+    if (['due', 'time'].includes(d.f)) { setTimeout(() => { if (ui.detail === t.id && !$('#detail').contains(document.activeElement)) drawDetail(); }, 0); const n = DATA.tasks.get(t.id); $('[data-f=due]').value = n.due; $('[data-f=time]').value = n.time; }
   } else if ('sub' in d) {
     const t = DATA.tasks.get(ui.detail); if (!t) return;
     const subs = [...document.querySelectorAll('#subs .sub')].map(r => ({ done: r.children[0].checked, text: r.children[1].value }));

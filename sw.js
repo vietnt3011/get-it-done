@@ -1,5 +1,5 @@
 /* Giữ sẵn vỏ app để mở được khi mất mạng. Dữ liệu nằm trong IndexedDB, không đi qua đây. */
-const CACHE = 'get-it-done-v1';
+const CACHE = 'get-it-done-v2';
 const FILES = ['./', 'index.html', 'style.css', 'core.js', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(

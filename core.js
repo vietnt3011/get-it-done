@@ -47,6 +47,164 @@ function latestText(updates) {
   return best ? best.text : '';
 }
 /* === HẾT PHẦN GỘP === */
+/* === CÂU NHẬP VÀ LỊCH (giống hệt nhau trong core.js và Code.gs) === */
+const qPad = n => ('0' + n).slice(-2);
+const qYmd = d => d.getFullYear() + '-' + qPad(d.getMonth() + 1) + '-' + qPad(d.getDate());
+const qStrip = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+/** Nhận cả bản gõ có dấu lẫn không dấu của một cụm từ. */
+const qAny = list => list.split('|').map(p => p === qStrip(p) ? p : p + '|' + qStrip(p)).join('|');
+const Q_DAYS = { 'chủ nhật': 0, 'hai': 1, 'ba': 2, 'tư': 3, 'năm': 4, 'sáu': 5, 'bảy': 6, sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6 };
+const Q_EN = 'sunday|monday|tuesday|wednesday|thursday|friday|saturday';
+const Q_PART = 'sáng|trưa|chiều|tối|đêm';
+const Q_PART_TIME = { 'sáng': '09:00', 'trưa': '12:00', 'chiều': '14:00', 'tối': '20:00', 'đêm': '22:00' };
+/**
+ * Tách ngày giờ khỏi câu nhập: "mua hoa today" -> { title: 'Mua hoa', due: hôm nay, time: '' }.
+ * dated: câu có nói rõ ngày. Không chắc là ngày giờ thì để nguyên trong tên việc.
+ */
+function parseQuick(text, now) {
+  const raw = String(text || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  const y = now.getFullYear(), m = now.getMonth(), d = now.getDate(), dow = now.getDay();
+  const day = (n) => new Date(y, m, d + n);
+  let s = raw, due = null, time = '', part = '';
+  // Thử từng chỗ khớp; fn trả false nghĩa là chỗ đó không phải ngày giờ
+  const take = (src, fn) => {
+    const re = new RegExp('(^|[\\s,(])(?:(?:vào lúc|vào|lúc|hạn chót|hạn|deadline|trước|on|at|by)\\s+)?(?:' + src + ')(?=$|[\\s,.;!?)])', 'gi');
+    let k;
+    while ((k = re.exec(s))) {
+      if (fn(k.slice(2), s.slice(0, k.index + k[1].length).trim(), k[0].slice(k[1].length)) !== false) {
+        s = (s.slice(0, k.index) + ' ' + s.slice(k.index + k[0].length)).replace(/\s+/g, ' ').trim();
+        return true;
+      }
+      re.lastIndex = k.index + Math.max(1, k[0].length - 1);
+    }
+    return false;
+  };
+  const partOf = w => { w = w.toLowerCase(); return Q_PART.split('|').filter(p => p === w || qStrip(p) === w)[0] || ''; };
+  const setPart = w => { if (w) part = partOf(w); };
+  const every = before => /(^|\s)(mỗi|hằng|hàng|every|từ)$/i.test(before);
+
+  // 30 phút nữa, 2 tiếng nữa
+  take('(\\d{1,3}) (' + qAny('phút|tiếng|giờ') + ') (?:' + qAny('nữa') + ')', k => {
+    const at = new Date(now.getTime() + k[0] * (/^ph/i.test(k[1]) ? 60000 : 3600000));
+    due = new Date(at.getFullYear(), at.getMonth(), at.getDate()); time = qPad(at.getHours()) + ':' + qPad(at.getMinutes());
+  });
+  // 15h, 15h30, 15:30, 3h chiều, 9h rưỡi, 3pm
+  if (!time) {
+    const setTime = (h, mi, p, literal) => {
+      if (h > 23 || mi > 59) return false;
+      const w = p ? (/^[ap]m$/i.test(p) ? p.toLowerCase() : partOf(p)) : '';
+      if (w === 'am') { if (h === 12) h = 0; } else if (w === 'pm' || w === 'chiều' || w === 'tối') { if (h < 12) h += 12; }
+      else if (w === 'trưa') { if (h < 4) h += 12; } else if (w === 'đêm') { if (h >= 6 && h < 12) h += 12; else if (h === 12) return false; }
+      else if (!w && !literal && h >= 1 && h <= 6) h += 12; // "họp 3h" là 3 giờ chiều
+      time = qPad(h) + ':' + qPad(mi);
+      if (w && w.length > 2) part = w;
+    };
+    const P = '(?: ?(' + qAny(Q_PART) + ')(?! (?:nay|mai|hôm|ngày|thứ|chủ|t[2-7]|\\d)))?', no = b => /(^|\s)(trong|within|mất|khoảng|tỉ lệ|tỷ lệ|từ)$/i.test(b);
+    take('(\\d{1,2}) ?(?:h|giờ) ?(\\d{2}|rưỡi)?' + P, (k, b) => {
+      if (no(b)) return false;
+      // "3h" mà phía sau hoặc trước có "sáng mai/chiều nay" thì buổi đó quyết định
+      const near = !k[2] && new RegExp('(?:^|\\s)(' + qAny(Q_PART) + ') (?:nay|mai|qua|thứ|t[2-7]|chủ|ngày|\\d)', 'i').exec(s);
+      return setTime(+k[0], k[1] ? (/^r/i.test(k[1]) ? 30 : +k[1]) : 0, k[2] || (near && near[1]), k[0][0] === '0');
+    }) ||
+    take('(\\d{1,2}):(\\d{2}) ?(am|pm|' + qAny(Q_PART) + ')?', (k, b) => no(b) ? false : setTime(+k[0], +k[1], k[2], true)) ||
+    take('(\\d{1,2})(?::(\\d{2}))? ?(am|pm)', (k, b) => (no(b) || +k[0] > 12 || +k[0] < 1) ? false : setTime(+k[0], +(k[1] || 0), k[2]));
+  }
+
+  const B = '(?:(' + qAny(Q_PART) + ') )?';
+  const full = Y => Y.length === 2 ? 2000 + +Y : +Y;
+  // Ngày/tháng không ghi năm: lấy lần sắp tới; vừa qua chưa lâu thì là đang nhắc chuyện cũ
+  const setDate = (D, M, Y, sure) => {
+    const make = yy => { const t = new Date(yy, M - 1, D); return t.getMonth() === M - 1 && t.getDate() === +D ? t : null; };
+    let t = make(Y ? full(Y) : y);
+    if (!t || (Y && t < day(0))) return false;
+    if (t < day(0)) { if (day(0) - t < 90 * 86400000) return false; t = make(y + 1); if (!t) return false; }
+    if (!Y && !sure && t > day(92)) return false; // xa quá: nhiều khả năng là tên chiến dịch, kỳ số liệu
+    due = t;
+  };
+  // "từ 1/1", "từ 19:00 ngày 12/9", "nửa ngày 26/2", "16/1 - 15/2", "tháng 1 tháng 2" không phải là hạn
+  const notDue = (b, all) => /(^|\s)(từ( \d\S*)?|nửa|tháng|-|–|đến)$/i.test(b) || /^ ?(-|–|đến) ?\d/.test(s.slice(s.indexOf(all, b.length) + all.length));
+  const sure = all => /^(vào|hạn|deadline|trước|by)/i.test(all);
+  const wd = (w, week) => {
+    const n = Q_DAYS[Object.keys(Q_DAYS).filter(x => x === w || qStrip(x) === w)[0]];
+    const idx = (n + 6) % 7, cur = (dow + 6) % 7; // tuần bắt đầu từ thứ 2
+    if (/sau|tới|toi|next/i.test(week || '')) return day(idx - cur + 7);
+    if (/này|nay|this/i.test(week || '')) return idx < cur ? null : day(idx - cur);
+    return day(((idx - cur + 7) % 7) || 7);
+  };
+  const setWd = (w, week) => { const t = wd(w.toLowerCase(), week); if (!t) return false; due = t; };
+  const num = { 2: 'hai', 3: 'ba', 4: 'tư', 5: 'năm', 6: 'sáu', 7: 'bảy' };
+  const W = '(?: (tuần sau|tuan sau|tuần tới|tuan toi|tuần này|tuan nay|này|tới|sau))?';
+  if (!due) {
+    take('(\\d{4})-(\\d{1,2})-(\\d{1,2})', k => setDate(+k[2], +k[1], k[0])) ||
+    take(B + '(?:(?:' + qAny('ngày') + ') )?(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d{2}))?', (k, b, all) => {
+      if (notDue(b, all) || (k[1] === '24' && k[2] === '7')) return false;
+      if (setDate(+k[1], +k[2], k[3], sure(all)) === false) return false; setPart(k[0]);
+    }) ||
+    take(B + '(?:(?:' + qAny('ngày') + ') )?(\\d{1,2}) (?:tháng) (\\d{1,2})(?: năm (\\d{4}))?', (k, b, all) => {
+      if (notDue(b, all) || setDate(+k[1], +k[2], k[3], sure(all)) === false) return false; setPart(k[0]);
+    }) ||
+    take('(?:the )?day after tomorrow|' + qAny('ngày kia|ngày mốt'), () => { due = day(2); }) ||
+    take('tonight', () => { due = day(0); part = 'tối'; }) ||
+    take(B + '(?:' + qAny('hôm nay|ngày hôm nay') + '|hnay|today|tdy)', k => { due = day(0); setPart(k[0]); }) ||
+    take(B + '(?:' + qAny('ngày mai') + '|tomorrow|tmrw|tmr|tmrow)', k => { due = day(1); setPart(k[0]); }) ||
+    take('(' + qAny(Q_PART) + ') (nay|mai)', k => { due = day(/nay/i.test(k[1]) ? 0 : 1); setPart(k[0]); }) ||
+    take('(\\d{1,3}) (' + qAny('ngày|tuần') + ') (?:' + qAny('nữa|tới') + ')|in (\\d{1,3}) (days?|weeks?)', k => {
+      due = day((k[0] || k[2]) * (/^(t|w)/i.test(k[1] || k[3]) ? 7 : 1));
+    }) ||
+    take(B + '(?:thứ ([2-7]|hai|ba|tư|năm|sáu|bảy)|(chủ nhật|chu nhat))' + W, (k, b) => {
+      if (every(b) || (k[1] && /(^|\s)(lần|người|bước|phần|quý|tuần|đợt|tháng)$/i.test(b))) return false;
+      if (setWd(k[2] ? 'chủ nhật' : num[k[1]] || k[1], k[3]) === false) return false; setPart(k[0]);
+    }) ||
+    // "T7" còn có nghĩa là tháng 7, chỉ nhận khi đi cùng buổi, giờ hoặc tuần
+    take(B + '(t[2-7]|cn)' + W, (k, b) => {
+      if (every(b) || !(k[0] || k[2] || (time && !part))) return false;
+      if (setWd(/^c/i.test(k[1]) ? 'chủ nhật' : num[k[1][1]], k[2]) === false) return false; setPart(k[0]);
+    }) ||
+    take('(?:(this|next) )?(' + Q_EN + ')', (k, b) => every(b) ? false : setWd(k[1], k[0])) ||
+    // "mai" đứng một mình: tránh tên người, cây mai, khuyến mãi gõ thiếu dấu
+    take('(mai)', (k, b, all) => {
+      const after = s.slice(s.indexOf(all, b.length) + all.length);
+      if (/(^|\s)(chị|anh|em|cô|bạn|bà|chú|bác|ms|mr|cây|cành|ban|sao|khuyến|khuyen|chi|co|với|của|cho)$/i.test(b)) return false;
+      if (/^ (mối|một|táng)(\s|$)/i.test(after)) return false;
+      if (k[0] !== 'mai' && (b || /^ \p{Lu}/u.test(after))) return false;
+      due = day(1);
+    });
+  }
+  const title = s.replace(/^[\s,.;:-]+|[\s,;:-]+$/g, '').replace(/\s+([,.;!?)])/g, '$1');
+  const cap = t => /^\p{Ll}+(?=$|[^\p{L}\p{N}])/u.test(t) ? t[0].toUpperCase() + t.slice(1) : t;
+  if (!title || (!due && !time)) return { title: cap(raw), due: '', time: '', dated: false };
+  if (!time && due && part) time = Q_PART_TIME[part];
+  const dated = !!due;
+  if (!due) due = time > qPad(now.getHours()) + ':' + qPad(now.getMinutes()) ? day(0) : day(1);
+  return { title: cap(title), due: qYmd(due), time: time, dated: dated };
+}
+
+/** Lịch chuẩn iCalendar: đọc được bằng Lịch Apple, Google Calendar, Outlook. */
+function buildIcs(tasks) {
+  const esc = v => String(v || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+  const utc = d => d.toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const out = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Get it done//VI', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:Get it done',
+    'REFRESH-INTERVAL;VALUE=DURATION:PT15M', 'X-PUBLISHED-TTL:PT15M'];
+  tasks.forEach(t => {
+    const d = t.due.split('-').map(Number), at = new Date(t.updatedAt || 0);
+    out.push('BEGIN:VEVENT', 'UID:' + String(t.id).replace(/[^\w~.-]/g, '_') + '@get-it-done', 'DTSTAMP:' + utc(isNaN(at) ? new Date(0) : at));
+    if (t.time) {
+      const h = t.time.split(':').map(Number);
+      out.push('DTSTART:' + utc(new Date(d[0], d[1] - 1, d[2], h[0], h[1])), 'DURATION:PT15M');
+    } else out.push('DTSTART;VALUE=DATE:' + t.due.replace(/-/g, ''), 'DURATION:P1D', 'TRANSP:TRANSPARENT');
+    out.push('SUMMARY:' + esc(t.title), 'DESCRIPTION:' + esc([t.group ? 'Nhóm: ' + t.group : '', t.latest ? 'Mới nhất: ' + t.latest : '', t.notes].filter(Boolean).join('\n')));
+    // Có giờ: báo trước 10 phút. Cả ngày: báo lúc 8 giờ sáng
+    out.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + esc(t.title), 'TRIGGER:' + (t.time ? '-PT10M' : 'PT8H'), 'END:VALARM', 'END:VEVENT');
+  });
+  out.push('END:VCALENDAR');
+  // Mỗi dòng tối đa 75 byte, không cắt giữa một chữ
+  return out.map(l => {
+    let r = '', n = 0;
+    Array.from(l).forEach(c => { const p = c.codePointAt(0), b = p < 128 ? 1 : p < 2048 ? 2 : p < 65536 ? 3 : 4; if (n + b > 73) { r += '\r\n '; n = 1; } r += c; n += b; });
+    return r;
+  }).join('\r\n') + '\r\n';
+}
+/* === HẾT CÂU NHẬP VÀ LỊCH === */
   const STAGES = ['Chưa làm', 'Đang làm', 'Chờ', 'Xong'];
   const FIELDS = {
     lists: ['id', 'name', 'color', 'order', 'updatedAt', 'deleted', 'ts'],
@@ -133,5 +291,5 @@ function latestText(updates) {
     Object.keys(local._p || {}).forEach(f => { if (local._p[f].includes(ts[f])) p[f] = local._p[f]; });
     return { rec: { ...m.rec, _d: 1, _p: p }, lost: m.lost };
   }
-  g.Core = { CELLS, REPLACED, mergeCells, replacedNote, latestText, edit, receive, STAGES, FIELDS, ymd, parse, addDays, nextDue, anchorRepeat, norm, parseSubs, fmtSubs, splitTags, clean, restoreChoice, stamp };
+  g.Core = { parseQuick, buildIcs, CELLS, REPLACED, mergeCells, replacedNote, latestText, edit, receive, STAGES, FIELDS, ymd, parse, addDays, nextDue, anchorRepeat, norm, parseSubs, fmtSubs, splitTags, clean, restoreChoice, stamp };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
