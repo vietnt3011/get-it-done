@@ -1,0 +1,505 @@
+'use strict';
+const C = Core, $ = s => document.querySelector(s);
+const KINDS = ['lists', 'tasks', 'updates'];
+const DATA = { lists: new Map(), tasks: new Map(), updates: new Map() };
+let meta = { url: '', key: '', since: 0, epoch: '', syncedAt: '' };
+let byTask = new Map();
+const ui = { view: 'today', q: '', f: { list: '', stage: '', tag: '', prio: '' }, open: null, editUpd: null, detail: null, doneMax: 100, draft: '' };
+const net = { busy: false, again: false, err: '' };
+let db, timer, pendingRender = false;
+const chan = 'BroadcastChannel' in window ? new BroadcastChannel('cong-viec') : { postMessage() {} };
+
+/* ---------- Tiện ích ---------- */
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+const today = () => C.ymd(new Date());
+const live = k => [...DATA[k].values()].filter(r => !r.deleted);
+const lists = () => live('lists').sort((a, b) => Number(a.order) - Number(b.order) || a.name.localeCompare(b.name, 'vi'));
+const listOf = t => DATA.lists.get(t.listId) || { name: 'Không có nhóm', color: '#5b6b7b' };
+const latestOf = t => C.latestText(byTask.get(t.id) || []);
+const isDone = t => t.stage === 'Xong';
+const historyOf = id => (byTask.get(id) || []).filter(u => !u.deleted).sort((a, b) => a.at < b.at ? 1 : a.at > b.at ? -1 : 0);
+const ICON = {
+  today: '<path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M9 15l2 2 4-4"/>', next: '<path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/>',
+  all: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>', board: '<path d="M4 4h4v16H4zM10 4h4v10h-4zM16 4h4v13h-4z"/>',
+  done: '<path d="M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M8.5 12l2.5 2.5 4.5-5"/>', menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  tick: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>', plus: '<path d="M12 5v14M5 12h14"/>',
+  more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>', gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9M13 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/>'
+};
+const ic = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
+const DOW = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+function dayName(s) {
+  const t = today();
+  if (s === t) return 'Hôm nay';
+  if (s === C.addDays(t, 1)) return 'Ngày mai';
+  if (s === C.addDays(t, -1)) return 'Hôm qua';
+  const d = C.parse(s);
+  return `${DOW[d.getDay()]}, ${d.getDate()}/${d.getMonth() + 1}${s.slice(0, 4) !== t.slice(0, 4) ? '/' + s.slice(0, 4) : ''}`;
+}
+function when(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? '' : `${dayName(C.ymd(d))} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+const REPEAT = { '': 'Không lặp', daily: 'Hằng ngày', weekdays: 'Ngày làm việc', weekly: 'Hằng tuần', monthly: 'Hằng tháng', yearly: 'Hằng năm' };
+const opts = (arr, cur) => arr.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
+const stageOpts = cur => opts(C.STAGES.map(s => [s, s]), cur);
+const listOpts = cur => opts(lists().map(l => [l.id, l.name]), cur);
+function toast(msg, label, fn) {
+  const el = $('#toast');
+  el.innerHTML = `<span>${esc(msg)}</span>` + (label ? `<button>${esc(label)}</button>` : '');
+  if (label) el.querySelector('button').onclick = () => { el.classList.remove('show'); fn(); };
+  el.classList.add('show');
+  clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 6000);
+}
+
+/* ---------- Bộ nhớ trên máy (IndexedDB) ---------- */
+const openDb = () => new Promise((ok, no) => {
+  const r = indexedDB.open('cong-viec', 1);
+  r.onupgradeneeded = () => { KINDS.forEach(k => r.result.createObjectStore(k, { keyPath: 'id' })); r.result.createObjectStore('meta'); };
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+});
+const txDone = tx => new Promise((ok, no) => { tx.oncomplete = ok; tx.onerror = tx.onabort = () => no(tx.error); });
+async function loadAll() {
+  const tx = db.transaction([...KINDS, 'meta']);
+  const get = q => new Promise(ok => { q.onsuccess = () => ok(q.result); });
+  const [l, t, u, m] = await Promise.all([...KINDS.map(k => get(tx.objectStore(k).getAll())), get(tx.objectStore('meta').get('sync'))]);
+  [l, t, u].forEach((rows, i) => { DATA[KINDS[i]] = new Map(rows.map(r => [r.id, r])); });
+  if (m) meta = m;
+  reindex();
+}
+function reindex() {
+  byTask = new Map();
+  DATA.updates.forEach(u => { if (!byTask.has(u.taskId)) byTask.set(u.taskId, []); byTask.get(u.taskId).push(u); });
+}
+/** recs: [[kind, record]]. Ghi nguyên khối, xong mới báo cho các tab khác. */
+async function persist(recs) {
+  recs.forEach(([k, r]) => DATA[k].set(r.id, r));
+  if (recs.some(([k]) => k === 'updates')) reindex();
+  const tx = db.transaction([...KINDS, 'meta'], 'readwrite');
+  recs.forEach(([k, r]) => tx.objectStore(k).put(r));
+  tx.objectStore('meta').put(meta, 'sync');
+  try { await txDone(tx); chan.postMessage('changed'); }
+  catch (e) { toast('Không lưu được trên máy này. Kiểm tra dung lượng trống.'); throw e; }
+}
+function edited(kind, rec, patch, force) {
+  return [kind, C.edit(kind, rec, patch, force)];
+}
+async function save(...recs) {
+  const p = persist(recs);
+  render(); queueSync(1200);
+  await p;
+}
+
+/* ---------- Thao tác ---------- */
+function addTask(title, listId, due) {
+  const now = new Date().toISOString();
+  return save(edited('tasks', { id: uid() }, { title, listId, due, stage: 'Chưa làm', createdAt: now }));
+}
+/** Thêm một mốc vào lịch sử của việc; đổi trạng thái luôn nếu khác. */
+function progress(t, text, stage) {
+  text = text.trim();
+  const now = new Date().toISOString(), out = [], patch = { stage };
+  if (!text && stage === t.stage) return [];
+  out.push(edited('updates', { id: uid() }, { taskId: t.id, at: now, text, stage }));
+  if (stage === 'Xong' && !isDone(t)) {
+    patch.completedAt = now;
+    if (t.repeat) {
+      const due = C.nextDue(t.due, t.repeat, today());
+      const id = t.id.split('~')[0] + '~' + due, old = DATA.tasks.get(id);
+      if (due && (!old || old.deleted)) out.push(edited('tasks', { ...(old || {}), id }, {
+        ...t, id, due, stage: 'Chưa làm', latest: '', completedAt: '', deleted: '', createdAt: now,
+        subtasks: C.fmtSubs(C.parseSubs(t.subtasks).map(s => ({ ...s, done: false }))) }));
+    }
+  } else if (stage !== 'Xong') {
+    patch.completedAt = '';
+    if (isDone(t) && t.repeat) { // mở lại: bỏ kỳ kế tiếp nếu chưa ai đụng vào
+      const n = DATA.tasks.get(t.id.split('~')[0] + '~' + C.nextDue(t.due, t.repeat, C.ymd(new Date(t.completedAt || now))));
+      if (n && !n.deleted && !isDone(n) && !historyOf(n.id).length) out.push(edited('tasks', n, { deleted: '1' }));
+    }
+  }
+  out.push(edited('tasks', t, patch, ['stage'])); // trạng thái luôn theo lần cập nhật sau cùng
+  return out;
+}
+/** Trả các dòng về nguyên trạng trước thao tác; dòng mới tạo thì xoá. */
+function undoer(recs) {
+  const prev = recs.map(([k, r]) => [k, r.id, DATA[k].get(r.id)]);
+  return () => save(...prev.map(([k, id, old]) => edited(k, DATA[k].get(id), old ? { ...old } : { deleted: '1' })));
+}
+function setStage(t, stage) {
+  const recs = progress(t, '', stage);
+  if (!recs.length) return;
+  const undo = undoer(recs);
+  save(...recs);
+  if (stage === 'Xong') toast('Đã xong: ' + (t.title.length > 40 ? t.title.slice(0, 40) + '…' : t.title), 'Hoàn tác', undo);
+}
+
+/* ---------- Đồng bộ ---------- */
+const dirtyCount = () => KINDS.reduce((n, k) => { DATA[k].forEach(r => { if (r._d) n++; }); return n; }, 0);
+function queueSync(ms) { clearTimeout(timer); timer = setTimeout(sync, ms); }
+async function sync() {
+  if (!meta.url) return;
+  if (net.busy) { net.again = true; return; }
+  net.busy = true; drawSide();
+  try {
+    for (let round = 0; round < 60; round++) {
+      let room = 400;
+      const sent = [], changes = {};
+      KINDS.forEach(k => {
+        changes[k] = [];
+        for (const r of DATA[k].values()) {
+          if (!room) break;
+          if (!r._d) continue;
+          const o = {}; C.FIELDS[k].forEach(f => { o[f] = r[f]; });
+          if (r._p) o.p = r._p;
+          changes[k].push(o); sent.push([k, r.id, r.updatedAt]); room--;
+        }
+      });
+      const target = meta.url;
+      const res = await fetch(target, { method: 'POST', body: JSON.stringify({ key: meta.key, since: meta.since, epoch: meta.epoch, changes }) });
+      const data = await res.json();
+      if (meta.url !== target) break;
+      if (!data.ok) throw Object.assign(new Error(data.error), { server: true });
+      const out = [];
+      sent.forEach(([k, id, at]) => { const r = DATA[k].get(id); if (r && r.updatedAt === at) out.push([k, { ...r, _d: 0, _p: undefined }]); });
+      const acked = new Map(out.map(([k, r]) => [k + r.id, r]));
+      KINDS.forEach(k => (data[k] || []).forEach(raw => {
+        const rec = C.clean(k, raw);
+        const m = C.receive(k, acked.get(k + rec.id) || DATA[k].get(rec.id), rec);
+        out.push([k, m.rec]);
+        m.lost.forEach(l => { const n = C.replacedNote(rec.id, l, id => (DATA.lists.get(id) || {}).name); if (!DATA.updates.has(n.id)) out.push(['updates', { ...n, _d: 1 }]); });
+      }));
+      if (meta.epoch && meta.epoch !== data.epoch) { // Sheet khác: đẩy lại toàn bộ dữ liệu của máy này
+        const got = new Set(out.map(([k, r]) => k + r.id));
+        KINDS.forEach(k => DATA[k].forEach(r => { if (!got.has(k + r.id)) out.push([k, { ...r, _d: 1, _p: undefined }]); }));
+      }
+      meta = { ...meta, since: data.rev, epoch: data.epoch, syncedAt: new Date().toISOString() };
+      const pulled = KINDS.some(k => (data[k] || []).length);
+      await persist(out);
+      net.err = '';
+      if (pulled) softRender();
+      if (!dirtyCount()) break;
+    }
+  } catch (e) {
+    net.err = e.server ? (e.message === 'bad_key' ? 'Sai mã khoá' : e.message === 'busy' ? 'Sheet đang bận, sẽ thử lại' : 'Lỗi từ Sheet: ' + e.message)
+      : navigator.onLine ? 'Chưa kết nối được với Sheet' : 'offline';
+  }
+  net.busy = false; drawSide();
+  if (net.again) { net.again = false; queueSync(300); }
+}
+function syncText() {
+  const n = dirtyCount();
+  if (!meta.url) return 'Chỉ lưu trên máy này';
+  if (!navigator.onLine || net.err === 'offline') return n ? `Mất mạng, ${n} thay đổi chờ gửi` : 'Mất mạng, vẫn dùng bình thường';
+  if (net.busy) return 'Đang đồng bộ…';
+  if (net.err) return net.err;
+  return n ? `${n} thay đổi chờ gửi` : 'Đã đồng bộ ' + (meta.syncedAt ? when(meta.syncedAt).split(' ').pop() : '');
+}
+function connect(url, key) {
+  meta = { url, key, since: 0, epoch: '', syncedAt: '' };
+  const all = [];
+  KINDS.forEach(k => DATA[k].forEach(r => all.push([k, { ...r, _d: 1, _p: undefined }])));
+  return persist(all).then(sync);
+}
+
+/* ---------- Vẽ giao diện ---------- */
+function visible() {
+  const t0 = today(), tasks = live('tasks');
+  return { t0, tasks, open: tasks.filter(t => !isDone(t)) };
+}
+const byDue = (a, b) => (a.due || '9') + (a.time || '99') < (b.due || '9') + (b.time || '99') ? -1 : (a.due || '9') + (a.time || '99') > (b.due || '9') + (b.time || '99') ? 1 : a.createdAt < b.createdAt ? 1 : -1;
+
+function drawSide() {
+  const { t0, open } = visible();
+  const nav = (v, icon, label, n) => `<button class="nav${ui.view === v ? ' on' : ''}" data-act="view" data-v="${esc(v)}">${icon}<span>${esc(label)}</span><span class="n">${n || ''}</span></button>`;
+  $('#side').innerHTML = nav('today', ic('today'), 'Hôm nay', open.filter(t => t.due && t.due <= t0).length) +
+    nav('next', ic('next'), 'Sắp tới', open.filter(t => t.due > t0).length) + nav('all', ic('all'), 'Tất cả', open.length) +
+    nav('board', ic('board'), 'Bảng Kanban') + nav('done', ic('done'), 'Đã xong') +
+    `<h2>Nhóm việc <button data-act="newList" aria-label="Thêm nhóm việc">${ic('plus')}</button></h2>` +
+    lists().map(l => `<div class="grp">${nav('list:' + l.id, `<span class="dot" style="--c:${esc(l.color)}"></span>`, l.name, open.filter(t => t.listId === l.id).length)}<button class="more" data-act="editList" data-id="${esc(l.id)}" aria-label="Sửa nhóm ${esc(l.name)}">${ic('more')}</button></div>`).join('') +
+    `<div class="push"></div><button class="nav sync" data-act="settings">${ic('gear')}<span>${esc(syncText())}</span></button>`;
+  const tab = (v, icon, label, act) => `<button data-act="${act || 'view'}" data-v="${v}" class="${ui.view === v ? 'on' : ''}">${ic(icon)}${label}</button>`;
+  $('#tabs').innerHTML = tab('today', 'today', 'Hôm nay') + tab('next', 'next', 'Sắp tới') + tab('all', 'all', 'Tất cả') + tab('board', 'board', 'Bảng') + tab('', 'menu', 'Nhóm', 'openSide');
+}
+
+function metaLine(t, hideGroup, hideStage) {
+  const l = listOf(t), late = !isDone(t) && t.due && t.due < today(), subs = C.parseSubs(t.subtasks);
+  return `<div class="meta">${hideGroup ? '' : `<span class="g"><span class="dot" style="--c:${esc(l.color)}"></span>${esc(l.name)}</span>`}` +
+    (isDone(t) ? (t.completedAt ? `<span>Xong ${esc(when(t.completedAt))}</span>` : '') : hideStage ? '' : `<span class="s${C.STAGES.indexOf(t.stage)}">${esc(t.stage)}</span>`) +
+    (t.due && !isDone(t) ? `<span class="${late ? 'late' : ''}">${esc(dayName(t.due))}${t.time ? ' ' + esc(t.time) : ''}</span>` : '') +
+    (t.repeat ? `<span>${esc(REPEAT[t.repeat.split(':')[0]] || '')}</span>` : '') +
+    (t.priority ? `<span class="${t.priority === 'Cao' ? 'late' : ''}">Ưu tiên ${esc(t.priority.toLowerCase())}</span>` : '') +
+    (subs.length ? `<span>${subs.filter(s => s.done).length}/${subs.length} việc con</span>` : '') +
+    C.splitTags(t.tags).map(x => `<span>#${esc(x)}</span>`).join('') + '</div>';
+}
+function timeline(t, where) {
+  const ed = ui.editUpd && DATA.updates.get(ui.editUpd);
+  const editing = ed && ed.taskId === t.id;
+  return `<form class="comp" data-form="progress" data-id="${esc(t.id)}">
+    <input type="text" name="text" autocomplete="off" aria-label="Cập nhật mới" placeholder="Việc này đến đâu rồi?" value="${editing ? esc(ed.text) : ''}">
+    <select name="stage" aria-label="Trạng thái">${stageOpts(editing ? ed.stage : t.stage)}</select>
+    <button class="btn">${editing ? 'Lưu' : 'Cập nhật'}</button></form>
+    <ol class="tl">${historyOf(t.id).map(u => `<li>${esc(u.text || 'Chuyển sang ' + u.stage)}<small><span>${esc(when(u.at))}</span>${u.stage === C.REPLACED ? '<span>Hai máy cùng sửa</span>' : u.text ? `<span>${esc(u.stage)}</span>` : ''}
+      ${u.text && u.stage !== C.REPLACED ? `<button data-act="editUpd" data-id="${esc(u.id)}" data-w="${where}">Sửa</button>` : ''}<button data-act="delUpd" data-id="${esc(u.id)}">Xoá</button></small></li>`).join('')}
+    <li>${esc(t.title)}<small><span>Tạo việc ${esc(when(t.createdAt))}</span></small></li></ol>`;
+}
+function row(t, hideGroup) {
+  const h = historyOf(t.id), open = ui.open === t.id, latest = latestOf(t), n = h.filter(u => u.stage !== C.REPLACED).length;
+  return `<div class="task${isDone(t) ? ' done' : ''}"><button class="chk" data-act="toggle" data-id="${esc(t.id)}" aria-label="${isDone(t) ? 'Mở lại' : 'Đánh dấu xong'}: ${esc(t.title)}">${ic('tick')}</button>
+    <div><button class="ttl" data-act="detail" data-id="${esc(t.id)}">${esc(t.title)}</button>
+    ${isDone(t) && !h.length && !open ? '' : `<button class="now${latest ? '' : ' none'}" data-act="hist" data-id="${esc(t.id)}" aria-expanded="${open}">${latest ? `<b>${esc(latest)}</b><i>${n} lần cập nhật</i>` : n ? `${n} lần đổi trạng thái` : 'Cập nhật trạng thái'}</button>`}
+    ${metaLine(t, hideGroup)}</div>${open ? `<div class="hist">${timeline(t, 'row')}</div>` : ''}</div>`;
+}
+const block = (title, rows, cls, hideGroup, extra) => rows.length ? `<h3 class="${cls || ''}">${extra || ''}${esc(title)} <small>${rows.length}</small></h3><div class="list">${rows.map(t => row(t, hideGroup)).join('')}</div>` : '';
+const none = s => `<div class="list empty">${s}</div>`;
+
+function filters() {
+  const tags = [...new Set(live('tasks').flatMap(t => C.splitTags(t.tags)))].sort();
+  const s = (k, label, arr) => `<select data-filter="${k}" aria-label="${label}">${opts([['', label], ...arr], ui.f[k])}</select>`;
+  return `<div class="filters">${s('list', 'Mọi nhóm', lists().map(l => [l.id, l.name]))}${s('stage', 'Mọi trạng thái', C.STAGES.map(x => [x, x]))}` +
+    s('prio', 'Mọi ưu tiên', ['Cao', 'Vừa', 'Thấp'].map(x => [x, x])) + (tags.length ? s('tag', 'Mọi tag', tags.map(x => [x, '#' + x])) : '') + '</div>';
+}
+const pass = t => (!ui.f.list || t.listId === ui.f.list) && (!ui.f.stage || t.stage === ui.f.stage) && (!ui.f.prio || t.priority === ui.f.prio) && (!ui.f.tag || C.splitTags(t.tags).includes(ui.f.tag));
+
+function results() {
+  const { t0, tasks, open } = visible(), v = ui.view;
+  if (ui.q.trim()) {
+    const words = C.norm(ui.q).split(/\s+/).filter(Boolean);
+    const hit = tasks.filter(t => pass(t) && (s => words.every(w => s.includes(w)))(C.norm([t.title, t.notes, t.tags, t.subtasks, listOf(t).name, ...historyOf(t.id).map(u => u.text)].join(' '))))
+      .sort((a, b) => isDone(a) - isDone(b) || (isDone(a) ? (a.completedAt < b.completedAt ? 1 : -1) : byDue(a, b)));
+    return hit.length ? block('Kết quả', hit.slice(0, 200)) + (hit.length > 200 ? `<p class="note">Đang hiện 200/${hit.length} việc. Gõ thêm từ để thu hẹp.</p>` : '') : none('Không tìm thấy việc nào.');
+  }
+  if (v === 'today') {
+    const late = open.filter(t => t.due && t.due < t0).sort(byDue), now = open.filter(t => t.due === t0).sort(byDue);
+    const fin = tasks.filter(t => isDone(t) && t.completedAt && C.ymd(new Date(t.completedAt)) === t0);
+    return block('Quá hạn', late, 'late') + block('Hôm nay', now) + (late.length + now.length ? '' : none('Hôm nay không còn việc nào.')) + block('Đã xong hôm nay', fin);
+  }
+  if (v === 'next') {
+    const days = {};
+    open.filter(t => t.due > t0).sort(byDue).forEach(t => (days[t.due] = days[t.due] || []).push(t));
+    return Object.keys(days).map(d => block(dayName(d), days[d])).join('') || none('Chưa có việc nào được hẹn sau hôm nay.');
+  }
+  if (v === 'done') {
+    const d = tasks.filter(t => isDone(t) && pass(t)).sort((a, b) => a.completedAt < b.completedAt ? 1 : -1);
+    return block('Đã xong', d.slice(0, ui.doneMax)).replace(/<small>\d+/, '<small>' + d.length) + (d.length > ui.doneMax ? '<div class="row"><button class="btn2" data-act="moreDone">Xem thêm</button></div>' : '') || none('Chưa có việc nào xong.');
+  }
+  if (v === 'board') {
+    const since = C.addDays(t0, -7);
+    return '<div class="board">' + C.STAGES.map(s => {
+      const ts = tasks.filter(t => t.stage === s && pass(t) && (s !== 'Xong' || (t.completedAt && C.ymd(new Date(t.completedAt)) >= since))).sort(byDue);
+      return `<section class="col" data-stage="${s}"><h3>${s} <small>${s === 'Xong' ? ts.length + ' trong 7 ngày' : ts.length}</small></h3>` + ts.map(t =>
+        `<div class="kard" draggable="true" data-id="${esc(t.id)}"><button class="ttl" data-act="detail" data-id="${esc(t.id)}">${esc(t.title)}</button>${latestOf(t) ? `<p>${esc(latestOf(t))}</p>` : ''}${metaLine(t, false, true)}<select data-stagesel="${esc(t.id)}" aria-label="Trạng thái của ${esc(t.title)}">${stageOpts(t.stage)}</select></div>`).join('') + '</section>';
+    }).join('') + '</div>';
+  }
+  if (v.startsWith('list:')) {
+    const ts = open.filter(t => t.listId === v.slice(5)).sort(byDue), n = tasks.filter(t => isDone(t) && t.listId === v.slice(5)).length;
+    return (block('Đang mở', ts, '', true) || none('Nhóm này không còn việc nào đang mở.')) + (n ? `<div class="row"><button class="btn2" data-act="listDone" data-id="${esc(v.slice(5))}">Xem ${n} việc đã xong</button></div>` : '');
+  }
+  const ts = open.filter(pass).sort(byDue);
+  return lists().map(l => block(l.name, ts.filter(t => t.listId === l.id), '', true, `<span class="dot" style="--c:${esc(l.color)}"></span>`)).join('') +
+    block('Không có nhóm', ts.filter(t => !DATA.lists.get(t.listId) || DATA.lists.get(t.listId).deleted)) || none('Không có việc nào.');
+}
+function render() {
+  pendingRender = false;
+  drawSide();
+  const v = ui.view, l = v.startsWith('list:') && DATA.lists.get(v.slice(5));
+  if (v.startsWith('list:') && (!l || l.deleted)) { ui.view = 'all'; return render(); }
+  const name = l ? l.name : { today: 'Hôm nay', next: 'Sắp tới', all: 'Tất cả', board: 'Bảng Kanban', done: 'Đã xong' }[v];
+  const d = new Date(), main = $('#main'), top = main.scrollTop, old = main.querySelector('.add');
+  const keep = old && { list: old.listId.value, due: old.due.value };
+  const listId = l ? l.id : keep && ui.addView === v ? keep.list : (lists()[0] || {}).id;
+  const due = keep && ui.addView === v ? keep.due : v === 'today' ? today() : '';
+  ui.addView = v;
+  main.innerHTML = `<div class="wrap${v === 'board' ? ' wide' : ''}"><header><h1>${esc(name)}</h1>${v === 'today' ? `<p>${DOW[d.getDay()]}, ${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}</p>` : ''}
+    <input type="search" id="q" placeholder="Tìm trong mọi việc" aria-label="Tìm việc" value="${esc(ui.q)}"></header>` +
+    (v !== 'done' && !ui.q ? `<form class="add" data-form="add"><input type="text" name="title" autocomplete="off" placeholder="Thêm việc" aria-label="Tên việc mới" value="${esc(ui.draft)}"><select name="listId" aria-label="Nhóm">${listOpts(listId)}</select><input type="date" name="due" aria-label="Hạn" value="${due}"><button class="btn">Thêm</button></form>` : '') +
+    (ui.q || ['all', 'board', 'done'].includes(v) ? filters() : '') + `<div id="res">${results()}</div></div>`;
+  main.scrollTop = top;
+}
+/** Có dữ liệu mới từ máy khác nhưng đang gõ dở: đợi gõ xong mới vẽ lại. */
+function softRender() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { pendingRender = true; return; }
+  render();
+  if (ui.detail && $('#detail').open) drawDetail();
+}
+document.addEventListener('focusout', () => setTimeout(() => { if (pendingRender) softRender(); }, 50));
+
+/* ---------- Chi tiết việc ---------- */
+function drawDetail() {
+  const t = DATA.tasks.get(ui.detail), dlg = $('#detail');
+  if (!t || t.deleted) { dlg.close(); return; }
+  const kind = t.repeat.split(':')[0], subs = C.parseSubs(t.subtasks), top = dlg.scrollTop;
+  dlg.innerHTML = `<div class="dh"><h2>Chi tiết việc</h2><button class="x" data-act="close" aria-label="Đóng">${ic('x')}</button></div>
+    <textarea class="big" data-f="title" rows="2" aria-label="Tên việc">${esc(t.title)}</textarea>
+    <h4>Trạng thái</h4>${timeline(t, 'detail')}
+    <div class="fg"><label>Nhóm<select data-f="listId">${listOpts(t.listId)}</select></label>
+    <label>Ưu tiên<select data-f="priority">${opts([['', 'Không'], ['Thấp', 'Thấp'], ['Vừa', 'Vừa'], ['Cao', 'Cao']], t.priority)}</select></label>
+    <label>Hạn<input type="date" data-f="due" value="${esc(t.due)}"></label><label>Giờ<input type="time" data-f="time" value="${esc(t.time)}"></label>
+    <label>Lặp lại<select data-f="repeat">${opts(Object.entries(REPEAT), kind)}</select></label>
+    <label>Tag<input type="text" data-f="tags" placeholder="seo, map" value="${esc(C.splitTags(t.tags).join(', '))}"></label>
+    <label class="full">Ghi chú<textarea data-f="notes" rows="4">${esc(t.notes)}</textarea></label></div>
+    <h4>Việc con</h4><div id="subs">${subs.concat({ done: false, text: '' }).map((s, i) => `<div class="sub"><input type="checkbox" data-sub ${s.done ? 'checked' : ''} aria-label="Xong việc con ${i + 1}"><input type="text" data-sub value="${esc(s.text)}" placeholder="${i === subs.length ? 'Thêm việc con' : ''}" aria-label="Việc con ${i + 1}"></div>`).join('')}</div>
+    <div class="row"><button class="btn2 danger" data-act="delTask" data-id="${esc(t.id)}">Xoá việc</button></div>`;
+  dlg.scrollTop = top;
+}
+function openDetail(id) { ui.detail = id; ui.editUpd = null; drawDetail(); if (!$('#detail').open) $('#detail').showModal(); }
+$('#detail').addEventListener('close', () => { ui.detail = null; ui.editUpd = null; render(); });
+
+/* ---------- Hộp thoại ---------- */
+function modal(html) { $('#modal').innerHTML = html; if (!$('#modal').open) $('#modal').showModal(); }
+const head = t => `<div class="dh"><h2>${t}</h2><button class="x" data-act="close" aria-label="Đóng">${ic('x')}</button></div>`;
+function listModal(l) {
+  const others = l ? lists().filter(x => x.id !== l.id) : [];
+  modal(head(l ? 'Sửa nhóm việc' : 'Thêm nhóm việc') + `<form data-form="list" data-id="${l ? esc(l.id) : ''}"><div class="fg"><label>Tên nhóm<input type="text" name="name" required value="${l ? esc(l.name) : ''}"></label>
+    <label>Màu<input type="color" name="color" value="${l ? esc(l.color) : ['#0b6e5b', '#b4531b', '#3a5fa8', '#8b3f7f', '#7a6a12'][lists().length % 5]}"></label></div><button class="btn">Lưu nhóm</button></form>` +
+    (others.length ? `<form data-form="delList" data-id="${esc(l.id)}"><h4>Xoá nhóm này</h4><label>Chuyển toàn bộ việc sang<select name="to">${opts(others.map(x => [x.id, x.name]), '')}</select></label><div class="row"><button class="btn2 danger">Chuyển việc và xoá nhóm</button></div></form>` : ''));
+}
+function settings(msg) {
+  modal(head('Cài đặt') + (meta.url ? `<p>${esc(syncText())}</p><div class="row"><button class="btn" data-act="syncNow">Đồng bộ ngay</button><button class="btn2" data-act="copyCode">Chép mã cho thiết bị khác</button><button class="btn2 danger" data-act="disconnect">Ngắt kết nối</button></div>
+    <p class="note">Mã này mở được toàn bộ công việc của bạn. Chỉ dán vào thiết bị của bạn.</p>` :
+    `<form data-form="connect"><h4>Kết nối Google Sheet</h4><label>Địa chỉ web app, hoặc mã chép từ thiết bị khác<input type="text" name="url" required autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec"></label>
+    <div class="fg"><label class="full">Mã khoá (bỏ trống nếu dán mã từ thiết bị khác)<input type="text" name="key" autocomplete="off"></label></div><button class="btn">Kết nối</button></form>`) +
+    (msg ? `<p class="err">${esc(msg)}</p>` : '') +
+    `<h4>File dữ liệu</h4><p class="note">Nạp file sẽ thêm việc còn thiếu và cứu việc đã xoá. Việc đang có chỉ bị thay khi bản trong file mới hơn.</p>
+    <div class="row"><button class="btn2" data-act="export">Tải file backup</button><button class="btn2" data-act="csv">Tải CSV</button><button class="btn2" data-act="pick">Nạp từ file</button></div>
+    <input type="file" id="file" accept=".json,application/json" hidden>`);
+}
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+async function importData(data) {
+  if (!data || data.app !== 'cong-viec' || !KINDS.every(k => Array.isArray(data[k]))) throw new Error('File này không phải file backup của app.');
+  const out = [], n = { add: 0, revive: 0, replace: 0 };
+  KINDS.forEach(k => data[k].forEach(raw => {
+    if (!raw.id) return;
+    const rec = C.clean(k, raw), local = DATA[k].get(rec.id), c = C.restoreChoice(local, rec);
+    let next;
+    if (c === 'add') next = { ...rec, updatedAt: rec.updatedAt || C.stamp(), _d: 1 };
+    else if (c === 'revive') next = C.edit(k, local, rec, ['deleted']);
+    else if (rec.ts) { // file có mốc từng ô: gộp từng ô
+      next = { ...C.mergeCells(k, local, rec).rec, _d: 1, _p: local._p };
+      if (C.FIELDS[k].every(f => (next[f] || '') === (local[f] || ''))) return;
+    } else if (c === 'replace') next = C.edit(k, local, rec);
+    else return;
+    if (k === 'tasks') n[c === 'keep' ? 'replace' : c]++;
+    out.push([k, next]);
+  }));
+  await persist(out); render(); queueSync(200);
+  return n;
+}
+
+/* ---------- Sự kiện ---------- */
+const ACT = {
+  view(d) { ui.view = d.v; ui.q = ''; ui.open = null; ui.editUpd = null; ui.doneMax = 100; ui.f = { list: '', stage: '', tag: '', prio: '' }; document.body.classList.remove('side'); render(); $('#main').scrollTop = 0; },
+  listDone(d) { ACT.view({ v: 'done' }); ui.f.list = d.id; render(); },
+  openSide() { document.body.classList.add('side'); }, closeSide() { document.body.classList.remove('side'); },
+  toggle(d) { const t = DATA.tasks.get(d.id); setStage(t, isDone(t) ? 'Chưa làm' : 'Xong'); },
+  detail(d) { openDetail(d.id); },
+  hist(d) { ui.open = ui.open === d.id ? null : d.id; ui.editUpd = null; render(); const i = $('.hist input'); if (i && matchMedia('(hover:hover)').matches) i.focus({ preventScroll: true }); },
+  editUpd(d) { ui.editUpd = d.id; if (d.w === 'detail') drawDetail(); else render(); const i = $((d.w === 'detail' ? '#detail' : '.hist') + ' .comp input'); if (i) i.focus(); },
+  delUpd(d) {
+    const u = DATA.updates.get(d.id);
+    const recs = [edited('updates', u, { deleted: '1' })], undo = undoer(recs);
+    ui.editUpd = null; save(...recs); if (ui.detail) drawDetail();
+    toast('Đã xoá mốc cập nhật', 'Hoàn tác', () => { undo(); if (ui.detail) drawDetail(); });
+  },
+  delTask(d) { const r = [edited('tasks', DATA.tasks.get(d.id), { deleted: '1' })], undo = undoer(r); save(...r); $('#detail').close(); toast('Đã xoá việc', 'Hoàn tác', undo); },
+  close(d, el) { el.closest('dialog').close(); },
+  newList() { listModal(); }, editList(d) { listModal(DATA.lists.get(d.id)); },
+  settings() { ACT.closeSide(); settings(); }, async syncNow() { await sync(); settings(); },
+  async copyCode() { const code = btoa(JSON.stringify([meta.url, meta.key])); try { await navigator.clipboard.writeText(code); toast('Đã chép mã'); } catch (e) { prompt('Chép mã này:', code); } $('#modal').close(); },
+  async disconnect() { if (!confirm('Ngắt kết nối? Dữ liệu vẫn còn trên máy này và trong Sheet.')) return; meta = { url: '', key: '', since: 0, epoch: '', syncedAt: '' }; net.err = ''; await persist([]); settings(); drawSide(); },
+  export() { const o = { app: 'cong-viec', exportedAt: new Date().toISOString() }; KINDS.forEach(k => { o[k] = [...DATA[k].values()].map(r => C.clean(k, r)); }); download(`cong-viec ${today()}.json`, JSON.stringify(o), 'application/json'); },
+  csv() {
+    const q = s => { s = String(s || ''); return '"' + (/^[=+@]/.test(s) ? "'" + s : s).replace(/"/g, '""') + '"'; };
+    const rows = [['Việc', 'Nhóm', 'Trạng thái', 'Mới nhất', 'Hạn', 'Giờ', 'Ưu tiên', 'Tag', 'Việc con', 'Ghi chú', 'Tạo lúc', 'Xong lúc', 'Lịch sử']]
+      .concat(live('tasks').map(t => [t.title, listOf(t).name, t.stage, latestOf(t), t.due, t.time, t.priority, t.tags, t.subtasks, t.notes, t.createdAt, t.completedAt, historyOf(t.id).map(u => `${when(u.at)}: ${u.text || u.stage}`).join('\n')]));
+    download(`cong-viec ${today()}.csv`, '\ufeff' + rows.map(r => r.map(q).join(',')).join('\r\n'), 'text/csv');
+  },
+  pick() { $('#file').click(); }, moreDone() { ui.doneMax += 200; render(); }
+};
+document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el) ACT[el.dataset.act](el.dataset, el); });
+document.addEventListener('submit', async e => {
+  const f = e.target, kind = f.dataset.form; if (!kind) return;
+  e.preventDefault();
+  if (kind === 'add') {
+    const title = f.elements.title.value.trim(); if (!title) return;
+    ui.draft = ''; f.elements.title.value = '';
+    if (!lists().length) { const l = edited('lists', { id: uid() }, { name: 'Công việc', color: '#0b6e5b', order: '1' }); persist([l]); await addTask(title, l[1].id, f.elements.due.value); }
+    else addTask(title, f.elements.listId.value, f.elements.due.value);
+    const i = $('.add input'); if (i) i.focus();
+  } else if (kind === 'progress') {
+    const t = DATA.tasks.get(f.dataset.id), text = f.elements.text.value, stage = f.elements.stage.value, inDetail = !!f.closest('#detail');
+    const u = ui.editUpd && DATA.updates.get(ui.editUpd);
+    if (u && u.taskId === t.id) {
+      if (!text.trim()) return;
+      const nu = edited('updates', u, { text: text.trim(), stage }); ui.editUpd = null;
+      save(nu);
+    } else { const r = progress(t, text, stage); if (!r.length) return; const undo = undoer(r); save(...r); if (stage === 'Xong' && !isDone(t)) toast('Đã xong việc', 'Hoàn tác', undo); }
+    if (inDetail) drawDetail();
+  } else if (kind === 'list') {
+    const l = DATA.lists.get(f.dataset.id), name = f.elements.name.value.trim(); if (!name) return;
+    const r = edited('lists', l || { id: uid(), order: String(Math.max(0, ...lists().map(x => Number(x.order) || 0)) + 1) }, { name, color: f.elements.color.value });
+    if (!l) ui.view = 'list:' + r[1].id;
+    save(r); $('#modal').close(); ACT.closeSide();
+  } else if (kind === 'delList') {
+    const id = f.dataset.id, to = f.elements.to.value;
+    save(edited('lists', DATA.lists.get(id), { deleted: '1' }), ...live('tasks').filter(t => t.listId === id).map(t => edited('tasks', t, { listId: to })));
+    $('#modal').close();
+  } else if (kind === 'connect') {
+    let url = f.elements.url.value.trim(), key = f.elements.key.value.trim();
+    try { const a = JSON.parse(atob(url)); [url, key] = a; } catch (err) { /* là địa chỉ thường */ }
+    if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)) return settings('Địa chỉ phải bắt đầu bằng https://script.google.com và kết thúc bằng /exec.');
+    if (!key) return settings('Thiếu mã khoá. Trong Sheet, mở menu App Công việc rồi chọn Xem mã kết nối.');
+    await connect(url, key); settings();
+  }
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'q') {
+    const had = !!ui.q; ui.q = e.target.value;
+    if (had !== !!ui.q) { const p = e.target.selectionStart; render(); const q = $('#q'); q.focus(); q.setSelectionRange(p, p); } else $('#res').innerHTML = results();
+  } else if (e.target.closest('.add') && e.target.name === 'title') ui.draft = e.target.value;
+});
+document.addEventListener('change', async e => {
+  const el = e.target, d = el.dataset;
+  if (d.filter) { ui.f[d.filter] = el.value; render(); }
+  else if (d.stagesel) setStage(DATA.tasks.get(d.stagesel), el.value);
+  else if (d.f) {
+    const t = DATA.tasks.get(ui.detail); if (!t) return;
+    let v = el.value; const patch = {};
+    if (d.f === 'title') { v = v.replace(/\s*\n\s*/g, ' ').trim(); if (!v) { el.value = t.title; return; } }
+    if (d.f === 'tags') v = C.splitTags(v).join(', ');
+    if (d.f === 'repeat') v = C.anchorRepeat(v, t.due, today());
+    if (d.f === 'due') { if (t.repeat.startsWith('monthly') && v) patch.repeat = C.anchorRepeat('monthly', v, today()); if (!v) patch.time = ''; }
+    if (d.f === 'time' && v && !t.due) patch.due = today();
+    patch[d.f] = v; save(edited('tasks', t, patch));
+    if (['due', 'time'].includes(d.f)) { const n = DATA.tasks.get(t.id); $('[data-f=due]').value = n.due; $('[data-f=time]').value = n.time; }
+  } else if ('sub' in d) {
+    const t = DATA.tasks.get(ui.detail); if (!t) return;
+    const subs = [...document.querySelectorAll('#subs .sub')].map(r => ({ done: r.children[0].checked, text: r.children[1].value }));
+    save(edited('tasks', t, { subtasks: C.fmtSubs(subs) }));
+    if (subs[subs.length - 1].text.trim()) { drawDetail(); const a = document.querySelectorAll('#subs input[type=text]'); a[a.length - 1].focus(); }
+  } else if (el.id === 'file' && el.files[0]) {
+    try { const n = await importData(JSON.parse(await el.files[0].text())); $('#modal').close(); toast(`Đã thêm ${n.add} việc, cứu lại ${n.revive}, cập nhật ${n.replace}`); }
+    catch (err) { settings(err instanceof SyntaxError ? 'Không đọc được file này.' : err.message); }
+  }
+});
+let drag = null;
+document.addEventListener('dragstart', e => { const k = e.target.closest && e.target.closest('.kard'); if (k) { drag = k.dataset.id; e.dataTransfer.setData('text/plain', drag); } });
+document.addEventListener('dragover', e => { const c = drag && e.target.closest('.col'); document.querySelectorAll('.col.over').forEach(x => x !== c && x.classList.remove('over')); if (c) { e.preventDefault(); c.classList.add('over'); } });
+document.addEventListener('drop', e => { const c = drag && e.target.closest('.col'); if (c) { e.preventDefault(); setStage(DATA.tasks.get(drag), c.dataset.stage); } });
+document.addEventListener('dragend', () => { drag = null; document.querySelectorAll('.col.over').forEach(x => x.classList.remove('over')); });
+
+/* ---------- Khởi động ---------- */
+chan.onmessage = async () => { await loadAll(); softRender(); };
+addEventListener('online', () => { drawSide(); queueSync(300); });
+addEventListener('offline', drawSide);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { softRender(); queueSync(300); } });
+setInterval(() => { if (!document.hidden) queueSync(0); }, 60000);
+(async () => {
+  db = await openDb(); await loadAll(); render(); queueSync(200);
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+})().catch(() => { $('#main').innerHTML = '<p class="err">Trình duyệt này không cho lưu dữ liệu trên máy. Tắt chế độ ẩn danh rồi mở lại.</p>'; });
