@@ -85,10 +85,78 @@ function edited(kind, rec, patch, force) {
   return [kind, C.edit(kind, rec, patch, force)];
 }
 async function save(...recs) {
+  if (recs.length) { undos.push(stepOf(recs)); if (undos.length > 100) undos.shift(); redos.length = 0; }
+  return apply(recs);
+}
+async function apply(recs) {
   const p = persist(recs);
   render(); queueSync(1200);
   await p;
 }
+
+/* ---------- Hoàn tác, làm lại ---------- */
+/* Mỗi bước nhớ từng dòng trước và sau thao tác. Chỉ có trong lần mở app này. */
+const undos = [], redos = [];
+const stepOf = recs => ({ rows: recs.map(([k, r]) => ({ k, id: r.id, was: DATA[k].get(r.id) || { ...r, deleted: '1' }, now: r })) });
+/** Gộp các bước sau mốc `from` thành một, vì chúng do cùng một lần kéo thả. */
+function joinSteps(from) {
+  while (undos.length > 1 && undos[undos.length - 1] !== from && undos[undos.length - 2] !== from) {
+    const b = undos.pop(), a = undos[undos.length - 1];
+    b.rows.forEach(y => { const x = a.rows.find(z => z.k === y.k && z.id === y.id); if (x) x.now = y.now; else a.rows.push(y); });
+  }
+}
+/** Trả lại từng ô mà bước này đã đổi; ô đã bị sửa tiếp ở chỗ khác thì giữ nguyên. */
+function revert(step) {
+  const v = x => x == null ? '' : String(x), out = [];
+  step.rows.forEach(({ k, id, was, now }) => {
+    const cur = DATA[k].get(id), patch = {};
+    if (!cur) return;
+    C.FIELDS[k].forEach(f => { if (!['id', 'updatedAt', 'ts', 'latest'].includes(f) && v(was[f]) !== v(now[f]) && v(cur[f]) === v(now[f])) patch[f] = v(was[f]); });
+    if (v(was.stage) !== v(now.stage) && !('stage' in patch)) delete patch.completedAt; // giờ xong đi theo trạng thái
+    if (Object.keys(patch).length) out.push(edited(k, cur, patch));
+  });
+  return out;
+}
+/** Chạy fn (có vẽ lại danh sách) mà con trỏ vẫn ở ô thêm việc hoặc ô tìm. */
+function keepFocus(fn) {
+  const a = document.activeElement, sel = a && (a.id === 'q' ? '#q' : a.name === 'title' && a.closest('.add') ? '.add [name=title]' : '');
+  const at = sel && a.selectionStart, was = typing === a;
+  fn();
+  const el = sel && $(sel); if (!el || el === a) return;
+  el.focus({ preventScroll: true }); el.setSelectionRange(at, at); if (was) typing = el;
+}
+/** step: bước cụ thể (nút trên thông báo); bỏ trống thì lấy bước gần nhất. */
+function undo(step, from = undos, to = redos) {
+  const back = from === redos, i = step ? from.indexOf(step) : from.length - 1;
+  if (i < 0) { if (!step) toast(back ? 'Không còn gì để làm lại' : 'Không còn gì để hoàn tác'); return; }
+  const [s] = from.splice(i, 1), recs = revert(s);
+  if (!recs.length) return toast('Chỗ này đã được sửa ở nơi khác nên giữ nguyên');
+  const next = stepOf(recs);
+  to.push(next); keepFocus(() => apply(recs));
+  if (ui.detail) redrawDetail();
+  const t = s.rows.find(x => x.k === 'tasks'), u = s.rows[0], r = t || u;
+  const name = r.k === 'updates' ? (DATA.tasks.get(r.now.taskId) || {}).title : r.now.title || r.now.name;
+  toast((back ? 'Đã làm lại: ' : 'Đã hoàn tác: ') + short(name || ''), back ? 'Hoàn tác' : 'Làm lại', () => undo(next, to, from));
+}
+const redo = () => undo(null, redos, undos);
+const short = s => s.length > 40 ? s.slice(0, 40) + '…' : s;
+/** Nút Hoàn tác trên thông báo, dành cho đúng bước vừa lưu. */
+const undoLast = () => { const s = undos[undos.length - 1]; return () => undo(s); };
+/* Đang gõ chữ thì để trình duyệt tự hoàn tác phần chữ đó. */
+let typing = null;
+const isText = el => !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|search)$/.test(el.type)));
+document.addEventListener('input', e => { if (isText(e.target)) typing = e.target; }, true);
+// Chuyển sang ô khác mới tính là thôi gõ; rời cửa sổ rồi quay lại đúng ô đó thì vẫn đang gõ
+document.addEventListener('focusin', e => { if (e.target !== typing) typing = null; });
+document.addEventListener('submit', () => { typing = null; }, true);
+document.addEventListener('keydown', e => {
+  const z = e.code === 'KeyZ' || /^z$/i.test(e.key), y = e.ctrlKey && !e.metaKey && /^y$/i.test(e.key);
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing || !(z || y) || drag || $('#modal').open) return;
+  const a = document.activeElement;
+  if (isText(a) && (a === typing || (a.value && (a.id === 'q' || a.closest('.add'))))) return;
+  e.preventDefault();
+  if (y || e.shiftKey) redo(); else undo();
+});
 
 /* ---------- Thao tác ---------- */
 function addTask(title, listId, due, time) {
@@ -127,17 +195,11 @@ function progress(t, text, stage) {
   out.push(edited('tasks', t, patch, ['stage'])); // trạng thái luôn theo lần cập nhật sau cùng
   return out;
 }
-/** Trả các dòng về nguyên trạng trước thao tác; dòng mới tạo thì xoá. */
-function undoer(recs) {
-  const prev = recs.map(([k, r]) => [k, r.id, DATA[k].get(r.id)]);
-  return () => save(...prev.map(([k, id, old]) => edited(k, DATA[k].get(id), old ? { ...old } : { deleted: '1' })));
-}
 function setStage(t, stage) {
   const recs = progress(t, '', stage);
   if (!recs.length) return;
-  const undo = undoer(recs);
   save(...recs);
-  if (stage === 'Xong') toast('Đã xong: ' + (t.title.length > 40 ? t.title.slice(0, 40) + '…' : t.title), 'Hoàn tác', undo);
+  if (stage === 'Xong') toast('Đã xong: ' + short(t.title), 'Hoàn tác', undoLast());
 }
 
 /* ---------- Đồng bộ ---------- */
@@ -344,7 +406,7 @@ function softRender() {
   if (drag) { pendingRender = true; return; }
   if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { pendingRender = true; return; }
   render();
-  if (ui.detail && $('#detail').open) drawDetail();
+  if (ui.detail && $('#detail').open) redrawDetail();
 }
 document.addEventListener('focusout', () => setTimeout(() => { if (pendingRender) softRender(); }, 50));
 
@@ -366,6 +428,12 @@ function drawDetail() {
     <div class="row">${t.due && !isDone(t) ? `<a class="btn2" target="_blank" rel="noopener" href="${esc(googleLink(t))}">Thêm vào Google Calendar</a><button class="btn2" data-act="icsOne" data-id="${esc(t.id)}">Thêm vào Lịch Apple</button>` : ''}<button class="btn2 danger" data-act="delTask" data-id="${esc(t.id)}">Xoá việc</button></div>`;
   dlg.scrollTop = top;
 }
+/** Vẽ lại khung chi tiết mà giữ phần cập nhật đang gõ dở. */
+function redrawDetail() {
+  const old = $('#detail .comp'), keep = old && touchedForm(old) && [old.elements.text.value, old.elements.stage.value];
+  drawDetail();
+  const f = $('#detail .comp'); if (keep && f && $('#detail').open) [f.elements.text.value, f.elements.stage.value] = keep;
+}
 const calTask = t => ({ ...t, group: listOf(t).name, latest: latestOf(t) });
 function googleLink(t) {
   const day = s => s.replace(/-/g, ''), z = d => d.toISOString().replace(/[-:]|\.\d{3}/g, ''), at = new Date(`${t.due}T${t.time || '00:00'}`);
@@ -374,7 +442,11 @@ function googleLink(t) {
 }
 const feedUrl = () => meta.url && meta.cal ? meta.url + '?cal=' + meta.cal : '';
 function openDetail(id) { ui.detail = id; ui.editUpd = null; drawDetail(); if (!$('#detail').open) $('#detail').showModal(); }
-$('#detail').addEventListener('close', () => { ui.detail = null; ui.editUpd = null; render(); });
+$('#detail').addEventListener('close', () => { // sự kiện này có thể tới trễ, khi người dùng đã sang việc khác
+  if ($('#detail').open) return;
+  ui.detail = null; ui.editUpd = null;
+  if (drag) pendingRender = true; else keepFocus(render);
+});
 
 /* ---------- Hộp thoại ---------- */
 function modal(html) { $('#modal').innerHTML = html; if (!$('#modal').open) $('#modal').showModal(); }
@@ -439,11 +511,10 @@ const ACT = {
   editUpd(d) { ui.editUpd = d.id; if (d.w === 'detail') drawDetail(); else render(); const i = $((d.w === 'detail' ? '#detail' : '.hist') + ' .comp input'); if (i) i.focus(); },
   delUpd(d) {
     const u = DATA.updates.get(d.id);
-    const recs = [edited('updates', u, { deleted: '1' })], undo = undoer(recs);
-    ui.editUpd = null; save(...recs); if (ui.detail) drawDetail();
-    toast('Đã xoá mốc cập nhật', 'Hoàn tác', () => { undo(); if (ui.detail) drawDetail(); });
+    ui.editUpd = null; save(edited('updates', u, { deleted: '1' })); if (ui.detail) drawDetail();
+    toast('Đã xoá mốc cập nhật', 'Hoàn tác', undoLast());
   },
-  delTask(d) { const r = [edited('tasks', DATA.tasks.get(d.id), { deleted: '1' })], undo = undoer(r); save(...r); $('#detail').close(); toast('Đã xoá việc', 'Hoàn tác', undo); },
+  delTask(d) { save(edited('tasks', DATA.tasks.get(d.id), { deleted: '1' })); const u = undoLast(); $('#detail').close(); toast('Đã xoá việc', 'Hoàn tác', u); },
   close(d, el) { if (el.closest('#detail')) leaveDetail(); else el.closest('dialog').close(); },
   newList() { listModal(); }, editList(d) { listModal(DATA.lists.get(d.id)); },
   settings() { ACT.closeSide(); settings(); }, async syncNow() { await sync(); settings(); },
@@ -520,7 +591,7 @@ document.addEventListener('submit', async e => {
       if (!text.trim()) return;
       const nu = edited('updates', u, { text: text.trim(), stage }); ui.editUpd = null;
       save(nu);
-    } else { const r = progress(t, text, stage); if (!r.length) return; const undo = undoer(r); save(...r); if (stage === 'Xong' && !isDone(t)) toast('Đã xong việc', 'Hoàn tác', undo); }
+    } else { const r = progress(t, text, stage); if (!r.length) return; save(...r); if (stage === 'Xong' && !isDone(t)) toast('Đã xong việc', 'Hoàn tác', undoLast()); }
     if (inDetail) drawDetail();
   } else if (kind === 'list') {
     const l = DATA.lists.get(f.dataset.id), name = f.elements.name.value.trim(); if (!name) return;
@@ -604,10 +675,11 @@ function dragEnd(keep) {
   const changed = now !== box || siblings(now).map(x => x.dataset.id).join() !== seq;
   if (!keep || !changed) return render();
   if (now !== box) {
-    const order = siblings(now).map(x => x.dataset.id), t = DATA.tasks.get(id);
+    const order = siblings(now).map(x => x.dataset.id), t = DATA.tasks.get(id), last = undos[undos.length - 1];
     setStage(t, now.dataset.stage); // vẽ lại bảng, nên xếp lại theo thứ tự đã nhớ
     const seq2 = order.map(k => DATA.tasks.get(k)), m = order.indexOf(id);
     if (seq2.length > 1) save(...C.reorder(seq2, m).map(([i, o]) => edited('tasks', seq2[i], { order: o })));
+    joinSteps(last);
   } else saveOrder(now, id);
 }
 const stopClick = e => { e.preventDefault(); e.stopPropagation(); };
@@ -622,7 +694,11 @@ document.addEventListener('pointermove', e => {
   if (drag.on || Math.hypot(drag.x - drag.x0, drag.y - drag.y0) < 6) return;
   drag.on = true; drag.el.classList.add('lift'); document.body.classList.add('dragging'); getSelection().removeAllRanges(); dragMove();
 });
-document.addEventListener('pointerup', e => { if (drag && e.pointerId === drag.id) dragEnd(true); });
+document.addEventListener('pointerup', e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  if (drag.on) { drag.x = e.clientX; drag.y = e.clientY; cancelAnimationFrame(drag.raf); dragMove(); } // thả nhanh: vẫn tính vị trí cuối
+  dragEnd(true);
+});
 document.addEventListener('pointercancel', e => { if (drag && e.pointerId === drag.id) dragEnd(false); });
 document.addEventListener('dragstart', e => { if (e.target.closest && e.target.closest('[data-drag]')) e.preventDefault(); });
 document.addEventListener('keydown', e => {
