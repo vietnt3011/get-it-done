@@ -151,7 +151,7 @@ document.addEventListener('focusin', e => { if (e.target !== typing) typing = nu
 document.addEventListener('submit', () => { typing = null; }, true);
 document.addEventListener('keydown', e => {
   const z = e.code === 'KeyZ' || /^z$/i.test(e.key), y = e.ctrlKey && !e.metaKey && /^y$/i.test(e.key);
-  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing || !(z || y) || drag || $('#modal').open) return;
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing || !(z || y) || drag || $('#modal').open || $('#pop').open) return;
   const a = document.activeElement;
   if (isText(a) && (a === typing || (a.value && (a.id === 'q' || a.closest('.add'))))) return;
   e.preventDefault();
@@ -290,16 +290,21 @@ function drawSide() {
   $('#tabs').innerHTML = tab('today', 'today', 'Hôm nay') + tab('next', 'next', 'Sắp tới') + tab('all', 'all', 'Tất cả') + tab('board', 'board', 'Bảng') + tab('', 'menu', 'Nhóm', 'openSide');
 }
 
+/** Mỗi thông tin dưới tên việc là một nút: bấm vào để sửa ngay tại chỗ. */
 function metaLine(t, hideGroup, hideStage) {
-  const l = listOf(t), late = !isDone(t) && t.due && t.due < today(), subs = C.parseSubs(t.subtasks);
-  return `<div class="meta">${hideGroup ? '' : `<span class="g"><span class="dot" style="--c:${esc(l.color)}"></span>${esc(l.name)}</span>`}` +
-    (isDone(t) ? (t.completedAt ? `<span>Xong ${esc(when(t.completedAt))}</span>` : '') : hideStage ? '' : `<span class="s${C.STAGES.indexOf(t.stage)}">${esc(t.stage)}</span>`) +
-    (t.due && !isDone(t) ? `<span class="${late ? 'late' : ''}">${esc(dayName(t.due))}${t.time ? ' ' + esc(t.time) : ''}</span>` : '') +
-    (t.repeat ? `<span>${esc(REPEAT[t.repeat.split(':')[0]] || '')}</span>` : '') +
-    (t.priority ? `<span class="${t.priority === 'Cao' ? 'late' : ''}">Ưu tiên ${esc(t.priority.toLowerCase())}</span>` : '') +
-    (subs.length ? `<span>${subs.filter(s => s.done).length}/${subs.length} việc con</span>` : '') +
-    C.splitTags(t.tags).map(x => `<span>#${esc(x)}</span>`).join('') + '</div>';
+  const l = listOf(t), fin = isDone(t), late = !fin && t.due && t.due < today(), subs = C.parseSubs(t.subtasks), tags = C.splitTags(t.tags);
+  const b = (q, name, html, cls) => `<button class="${cls || ''}" data-act="quick" data-q="${q}" data-id="${esc(t.id)}" title="Sửa ${name}" aria-haspopup="dialog">${html}</button>`;
+  return `<div class="meta">${hideGroup ? '' : b('listId', 'nhóm', `<span class="dot" style="--c:${esc(l.color)}"></span>${esc(l.name)}`, 'g')}` +
+    (hideStage ? (fin && t.completedAt ? `<span>Xong ${esc(when(t.completedAt))}</span>` : '') : b('stage', 'trạng thái', esc(fin && t.completedAt ? 'Xong ' + when(t.completedAt) : t.stage), 's' + C.STAGES.indexOf(t.stage))) +
+    (fin ? '' : t.due ? b('due', 'ngày giờ', esc(dueText(t)), late ? 'late' : '') : b('due', 'ngày giờ', 'Thêm hạn')) +
+    (t.repeat ? b('repeat', 'lặp lại', esc(REPEAT[t.repeat.split(':')[0]] || '')) : '') +
+    (t.priority ? b('priority', 'ưu tiên', 'Ưu tiên ' + esc(t.priority.toLowerCase()), t.priority === 'Cao' ? 'late' : '') : '') +
+    (subs.length ? b('subtasks', 'việc con', `${subs.filter(s => s.done).length}/${subs.length} việc con`) : '') +
+    (tags.length ? b('tags', 'tag', tags.map(x => '#' + esc(x)).join(' ')) : '') +
+    (fin || !missing(t, hideGroup).length ? '' : `<button class="plus" data-act="quick" data-q="more" data-id="${esc(t.id)}" title="Thêm thông tin" aria-label="Thêm thông tin cho việc: ${esc(t.title)}" aria-haspopup="dialog">${ic('plus')}</button>`) + '</div>';
 }
+/** Những thông tin chưa hiện trên dòng nên chưa có chỗ để bấm. */
+const missing = (t, hideGroup) => [[hideGroup, 'listId', 'Nhóm'], [!t.priority, 'priority', 'Ưu tiên'], [!t.repeat, 'repeat', 'Lặp lại'], [!t.subtasks, 'subtasks', 'Việc con'], [!t.tags, 'tags', 'Tag']].filter(x => x[0]).map(x => x.slice(1));
 function timeline(t, where) {
   const ed = ui.editUpd && DATA.updates.get(ui.editUpd);
   const editing = ed && ed.taskId === t.id;
@@ -448,6 +453,70 @@ $('#detail').addEventListener('close', () => { // sự kiện này có thể t�
   if (drag) pendingRender = true; else keepFocus(render);
 });
 
+/* ---------- Sửa nhanh tại chỗ ---------- */
+const QNAME = { stage: 'Trạng thái', due: 'Ngày giờ', listId: 'Nhóm', priority: 'Ưu tiên', repeat: 'Lặp lại', tags: 'Tag', subtasks: 'Việc con', more: 'Thêm thông tin' };
+const quickAt = () => ui.quick && ($(`#main [data-act=quick][data-q="${ui.quick.from}"][data-id="${CSS.escape(ui.quick.id)}"]`) || $(`#main [data-act=quick][data-id="${CSS.escape(ui.quick.id)}"]`));
+function openQuick(id, q) {
+  const t = DATA.tasks.get(id); if (!t) return;
+  ui.quick = { id, q, from: q, was: t }; drawQuick();
+}
+const subLine = s => `<div class="sub"><input type="checkbox" ${s.done ? 'checked' : ''} aria-label="Đã xong"><input type="text" value="${esc(s.text)}" placeholder="Thêm việc con" aria-label="Việc con"></div>`;
+function drawQuick() {
+  const { q, was: t } = ui.quick, dlg = $('#pop'), t0 = today(), mon = C.addDays(t0, (8 - C.parse(t0).getDay()) % 7 || 7);
+  const menu = (arr, cur) => arr.map(([v, l, c]) => `<button type="button" class="opt" data-act="choose" data-v="${esc(v)}"${v === cur ? ' aria-current="true"' : ''}>${c ? `<span class="dot" style="--c:${esc(c)}"></span>` : ''}<span>${esc(l)}</span>${v === cur ? ic('tick') : ''}</button>`).join('');
+  const body = {
+    stage: () => menu(C.STAGES.map(x => [x, x]), t.stage),
+    listId: () => menu(lists().map(l => [l.id, l.name, l.color]), t.listId),
+    priority: () => menu([['Cao', 'Cao'], ['Vừa', 'Vừa'], ['Thấp', 'Thấp'], ['', 'Không']], t.priority),
+    repeat: () => menu(Object.entries(REPEAT), t.repeat.split(':')[0]),
+    more: () => menu(missing(t, !$(`#main [data-q=listId][data-id="${CSS.escape(t.id)}"]`))),
+    due: () => menu([[t0, 'Hôm nay'], [C.addDays(t0, 1), 'Ngày mai'], [mon, 'Thứ 2 tới, ' + mon.split('-').reverse().slice(0, 2).map(Number).join('/')], ...(t.due ? [['', 'Bỏ hạn']] : [])], t.due || null) +
+      `<div class="two"><label>Ngày<input type="date" name="due" value="${esc(t.due)}"></label><label>Giờ<input type="time" name="time" value="${esc(t.time)}"></label></div><button class="btn">Lưu</button>`,
+    tags: () => `<label>Cách nhau bằng dấu phẩy<input type="text" name="tags" autocomplete="off" placeholder="seo, map" value="${esc(C.splitTags(t.tags).join(', '))}"></label><button class="btn">Lưu</button>`,
+    subtasks: () => `<div class="subs">${C.parseSubs(t.subtasks).concat({ done: false, text: '' }).map(subLine).join('')}</div><button class="btn">Lưu</button>`
+  }[q]();
+  dlg.innerHTML = `<form data-form="quick"><h2>${QNAME[q]}</h2>${body}</form>`;
+  dlg.setAttribute('aria-label', QNAME[q] + ': ' + t.title);
+  if (!dlg.open) dlg.showModal();
+  placeQuick();
+  const f = dlg.querySelector('[aria-current]') || (q === 'subtasks' ? [...dlg.querySelectorAll('[type=text]')].pop() : dlg.querySelector('.opt,input')); if (f) f.focus({ preventScroll: true });
+}
+/** Đặt khung ngay dưới chỗ vừa bấm; hết chỗ thì lật lên trên. */
+function placeQuick() {
+  const dlg = $('#pop'), at = quickAt(); if (!dlg.open || !at) return;
+  const r = at.getBoundingClientRect(), w = dlg.offsetWidth, h = dlg.offsetHeight;
+  const y = r.bottom + 6 + h <= innerHeight - 8 ? r.bottom + 6 : r.top - 6 - h;
+  dlg.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px';
+  dlg.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + 'px';
+}
+function closeQuick() { if ($('#pop').open) $('#pop').close(); const b = quickAt(); ui.quick = null; if (b) b.focus({ preventScroll: true }); }
+/** Lưu những gì đang gõ trong khung nhỏ rồi đóng. Chỉ ghi ô thật sự đổi so với lúc mở. */
+function leaveQuick() {
+  if (!ui.quick) return;
+  const { id, q, was } = ui.quick, f = $('#pop form'), t = DATA.tasks.get(id); let patch = {};
+  if (q === 'due') {
+    let due = f.elements.due.value; const time = f.elements.time.value;
+    if (!due && time && !was.due) due = today();
+    if (due !== was.due) patch = fieldPatch(t, 'due', due);
+    if ((due ? time : '') !== was.time) patch.time = due ? time : '';
+  } else if (q === 'tags') { const v = C.splitTags(f.elements.tags.value).join(', '); if (v !== C.splitTags(was.tags).join(', ')) patch.tags = v; }
+  else if (q === 'subtasks') { const v = C.fmtSubs([...f.querySelectorAll('.sub')].map(r => ({ done: r.children[0].checked, text: r.children[1].value }))); if (v !== C.fmtSubs(C.parseSubs(was.subtasks))) patch.subtasks = v; }
+  if (t && Object.keys(patch).length) save(edited('tasks', t, patch));
+  closeQuick();
+}
+function pickQuick(v) {
+  const { id, q, was } = ui.quick, t = DATA.tasks.get(id);
+  if (q === 'more') { ui.quick.q = v; return drawQuick(); }
+  if (q === 'due') { $('#pop [name=due]').value = v; return leaveQuick(); }
+  if (v !== (q === 'repeat' ? was.repeat.split(':')[0] : was[q])) { if (q === 'stage') setStage(t, v); else save(edited('tasks', t, fieldPatch(t, q, v))); }
+  closeQuick();
+}
+$('#pop').addEventListener('keydown', e => {
+  const step = { ArrowUp: -1, ArrowDown: 1 }[e.key], all = [...$('#pop').querySelectorAll('.opt')], i = all.indexOf(document.activeElement);
+  if (step && i >= 0) { e.preventDefault(); all[(i + step + all.length) % all.length].focus(); }
+});
+$('#main').addEventListener('scroll', placeQuick); addEventListener('resize', placeQuick);
+
 /* ---------- Hộp thoại ---------- */
 function modal(html) { $('#modal').innerHTML = html; if (!$('#modal').open) $('#modal').showModal(); }
 const head = t => `<div class="dh"><h2>${t}</h2><button class="x" data-act="close" aria-label="Đóng">${ic('x')}</button></div>`;
@@ -506,7 +575,7 @@ const ACT = {
     render(); const b = document.querySelector(`.fold[data-k="${CSS.escape(d.k)}"]`); if (b) b.focus({ preventScroll: true });
   },
   toggle(d) { const t = DATA.tasks.get(d.id); setStage(t, isDone(t) ? 'Chưa làm' : 'Xong'); },
-  detail(d) { openDetail(d.id); },
+  detail(d) { openDetail(d.id); }, quick(d) { openQuick(d.id, d.q); }, choose(d) { pickQuick(d.v); },
   hist(d) { ui.open = ui.open === d.id ? null : d.id; ui.editUpd = null; render(); const i = $('.hist input'); if (i && matchMedia('(hover:hover)').matches) i.focus({ preventScroll: true }); },
   editUpd(d) { ui.editUpd = d.id; if (d.w === 'detail') drawDetail(); else render(); const i = $((d.w === 'detail' ? '#detail' : '.hist') + ' .comp input'); if (i) i.focus(); },
   delUpd(d) {
@@ -556,7 +625,7 @@ document.addEventListener('pointerdown', e => { downOut = e.target.matches && e.
 document.addEventListener('click', e => {
   const t = e.target;
   if (t.matches('dialog')) { // cả lúc nhấn lẫn lúc nhả đều ở ngoài, để bôi đen chữ kéo quá tay không bị đóng
-    if (downOut === t && outside(t, e)) (t.id === 'detail' ? leaveDetail : leaveModal)();
+    if (downOut === t && outside(t, e)) ({ detail: leaveDetail, pop: leaveQuick }[t.id] || leaveModal)();
     return;
   }
   if (!ui.open || t.closest('.hist,dialog,#toast')) return;
@@ -593,6 +662,11 @@ document.addEventListener('submit', async e => {
       save(nu);
     } else { const r = progress(t, text, stage); if (!r.length) return; save(...r); if (stage === 'Xong' && !isDone(t)) toast('Đã xong việc', 'Hoàn tác', undoLast()); }
     if (inDetail) drawDetail();
+  } else if (kind === 'quick') {
+    const subs = f.querySelectorAll('.sub'), last = subs.length && subs[subs.length - 1].children[1];
+    if (last && document.activeElement === last && last.value.trim()) { // Enter ở dòng cuối: gõ tiếp việc con nữa
+      last.parentNode.insertAdjacentHTML('afterend', subLine({ done: false, text: '' })); last.parentNode.nextSibling.children[1].focus(); placeQuick();
+    } else leaveQuick();
   } else if (kind === 'list') {
     const l = DATA.lists.get(f.dataset.id), name = f.elements.name.value.trim(); if (!name) return;
     const r = edited('lists', l || { id: uid(), order: String(Math.max(0, ...lists().map(x => Number(x.order) || 0)) + 1) }, { name, color: f.elements.color.value });
@@ -616,6 +690,15 @@ document.addEventListener('input', e => {
     if (had !== !!ui.q) { const p = e.target.selectionStart; render(); const q = $('#q'); q.focus(); q.setSelectionRange(p, p); } else $('#res').innerHTML = results();
   } else if (e.target.closest('.add') && e.target.name === 'title') { ui.draft = e.target.value; hint(); }
 });
+/** Các ô phải đổi theo khi sửa một ô của việc. */
+function fieldPatch(t, f, v) {
+  const patch = {};
+  if (f === 'tags') v = C.splitTags(v).join(', ');
+  if (f === 'repeat') v = C.anchorRepeat(v, t.due, today());
+  if (f === 'due') { if (t.repeat.startsWith('monthly') && v) patch.repeat = C.anchorRepeat('monthly', v, today()); if (!v) patch.time = ''; }
+  if (f === 'time' && v && !t.due) patch.due = today();
+  patch[f] = v; return patch;
+}
 document.addEventListener('change', async e => {
   const el = e.target, d = el.dataset;
   if (d.filter) { ui.f[d.filter] = el.value; render(); }
@@ -623,13 +706,9 @@ document.addEventListener('change', async e => {
   else if (d.stagesel) setStage(DATA.tasks.get(d.stagesel), el.value);
   else if (d.f) {
     const t = DATA.tasks.get(ui.detail); if (!t) return;
-    let v = el.value; const patch = {};
+    let v = el.value;
     if (d.f === 'title') { v = v.replace(/\s*\n\s*/g, ' ').trim(); if (!v) { el.value = t.title; return; } }
-    if (d.f === 'tags') v = C.splitTags(v).join(', ');
-    if (d.f === 'repeat') v = C.anchorRepeat(v, t.due, today());
-    if (d.f === 'due') { if (t.repeat.startsWith('monthly') && v) patch.repeat = C.anchorRepeat('monthly', v, today()); if (!v) patch.time = ''; }
-    if (d.f === 'time' && v && !t.due) patch.due = today();
-    patch[d.f] = v; save(edited('tasks', t, patch));
+    save(edited('tasks', t, fieldPatch(t, d.f, v)));
     if (['due', 'time'].includes(d.f)) { setTimeout(() => { if (ui.detail === t.id && !$('#detail').contains(document.activeElement)) drawDetail(); }, 0); const n = DATA.tasks.get(t.id); $('[data-f=due]').value = n.due; $('[data-f=time]').value = n.time; }
   } else if ('sub' in d) {
     const t = DATA.tasks.get(ui.detail); if (!t) return;
