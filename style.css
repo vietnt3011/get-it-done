@@ -44,7 +44,7 @@ h3{font-size:15px;margin:22px 0 6px;display:flex;gap:8px;align-items:center}h3 s
 #pop{position:fixed;inset:auto;margin:0;padding:8px;width:min(250px,calc(100vw - 16px));border-radius:12px;box-shadow:0 8px 28px rgba(10,20,17,.2)}#pop::backdrop{background:none}
 #pop h2{font-size:13px;font-weight:600;color:var(--soft);padding:4px 8px 6px}#pop .btn{width:100%;text-align:center;margin-top:10px}#pop label{padding:0 2px}
 .opt{display:flex;align-items:center;gap:8px;width:100%;padding:8px;border-radius:8px}.opt:hover,.opt:focus-visible{background:var(--hover)}.opt span:not(.dot){flex:1;overflow-wrap:anywhere}.opt svg{width:16px;height:16px;color:var(--accent)}
-#pop:has(.two){width:min(310px,calc(100vw - 16px))}.two{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:6px;margin-top:6px}.two input{padding:7px 6px!important}.meta .g{color:var(--ink)}.meta .late{color:var(--late)}.meta .s1{color:var(--accent)}.meta .s2{color:var(--wait)}
+#pop:has(.two){width:min(310px,calc(100vw - 16px))}.two{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;margin-top:6px}.two input{padding:7px 6px!important}.meta .g{color:var(--ink)}.meta .late{color:var(--late)}.meta .s1{color:var(--accent)}.meta .s2{color:var(--wait)}
 .grip{color:var(--soft);padding:6px;margin:-4px -8px 0 0;align-self:start;border-radius:6px;cursor:grab;touch-action:none;opacity:.55}.grip:hover,.grip:focus-visible{opacity:1;background:var(--hover)}
 .kard .grip+.ttl{width:calc(100% - 28px)}.kard .grip{float:right;margin:-4px -6px 0 4px}.lift{position:relative;z-index:1;box-shadow:0 0 0 2px var(--accent),0 6px 18px rgba(10,20,17,.18);border-radius:10px!important}.dragging,.dragging *{cursor:grabbing!important;user-select:none;-webkit-user-select:none}
 .hist{grid-column:2;margin-top:10px}
@@ -66,7 +66,7 @@ dialog::backdrop{background:rgba(10,20,17,.4)}
 .dh{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px}.dh h2,dialog h2{font-size:18px;margin:0}
 .x{padding:8px;border-radius:8px}.x:hover{background:var(--hover)}
 .big{width:100%;font-weight:600;font-size:18px;resize:none;field-sizing:content}
-.fg{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}.fg .full{grid-column:1/-1}
+.fg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}.fg .full{grid-column:1/-1}
 label{display:block;font-size:13px;color:var(--soft)}label>input,label>select,label>textarea{display:block;width:100%;margin-top:4px;font-size:15px;color:var(--ink)}
 dialog h4{margin:20px 0 8px;font-size:15px}
 .sub{display:flex;gap:8px;align-items:center;margin-bottom:6px}.sub input[type=text]{flex:1}.sub input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
@@ -86,3 +86,5 @@ input,select,textarea{font-size:16px!important}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media(hover:none){#main{cursor:pointer;-webkit-tap-highlight-color:transparent}}
 @media(hover:none){.meta>button{padding:7px 8px}.opt{padding:11px 8px}}
+/* iPhone: the native date and time fields ignore width and spill over the next field */
+@supports(-webkit-touch-callout:none){input[type=date],input[type=time]{-webkit-appearance:none;appearance:none;max-width:100%;min-height:42px}input::-webkit-date-and-time-value{text-align:left;margin:0}}
