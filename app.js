@@ -523,7 +523,7 @@ const head = t => `<div class="dh"><h2>${t}</h2><button class="x" data-act="clos
 function listModal(l) {
   const others = l ? lists().filter(x => x.id !== l.id) : [];
   modal(head(l ? 'Sửa nhóm việc' : 'Thêm nhóm việc') + `<form data-form="list" data-id="${l ? esc(l.id) : ''}"><div class="fg"><label>Tên nhóm<input type="text" name="name" required value="${l ? esc(l.name) : ''}"></label>
-    <label>Màu<input type="color" name="color" value="${l ? esc(l.color) : ['#0b6e5b', '#b4531b', '#3a5fa8', '#8b3f7f', '#7a6a12'][lists().length % 5]}"></label></div><button class="btn">Lưu nhóm</button></form>` +
+    <label>Màu<input type="color" name="color" value="${l ? esc(l.color) : ['#1daa61', '#b4531b', '#3a5fa8', '#8b3f7f', '#7a6a12'][lists().length % 5]}"></label></div><button class="btn">Lưu nhóm</button></form>` +
     (others.length ? `<form data-form="delList" data-id="${esc(l.id)}"><h4>Xoá nhóm này</h4><label>Chuyển toàn bộ việc sang<select name="to">${opts(others.map(x => [x.id, x.name]), '')}</select></label><div class="row"><button class="btn2 danger">Chuyển việc và xoá nhóm</button></div></form>` : ''));
 }
 function settings(msg) {
@@ -645,7 +645,7 @@ document.addEventListener('submit', async e => {
     const whole = f.elements.title.value.trim(); if (!whole) return;
     const { title, due, time, found } = quick(f), formDue = f.elements.due.value;
     ui.draft = ''; f.elements.title.value = '';
-    if (!lists().length) { const l = edited('lists', { id: uid() }, { name: 'Công việc', color: '#0b6e5b', order: '1' }); persist([l]); await addTask(title, l[1].id, due, time); }
+    if (!lists().length) { const l = edited('lists', { id: uid() }, { name: 'Công việc', color: '#1daa61', order: '1' }); persist([l]); await addTask(title, l[1].id, due, time); }
     else {
       const before = new Set(DATA.tasks.keys());
       addTask(title, f.elements.listId.value, due, time);
